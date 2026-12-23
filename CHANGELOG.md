@@ -20,6 +20,8 @@ Each release on GitHub uses its section from this file as its notes.
   nothing behind it is captured.
 
 ### Fixed
+- Alt+Tab goes back and forth between the last two apps also when one of them has an always-on-top window. It took
+  the stacking order for the order of use, and so stayed on the app already in front.
 - The desktop widgets no longer disappear behind the desktop after Show desktop (Win+D). With every window already
   closed or minimized they stayed gone until another window came to the front.
 - The Windows taskbar no longer flickers at the bottom of the screen for a few seconds after a window is minimized.

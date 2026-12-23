@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -51,6 +52,8 @@ const FADE_MS: f32 = 110.0; // the panel fades in
 const SLIDE_MS: f32 = 140.0; // the selection glides to the next app
 const GLASS_WAIT: Duration = Duration::from_millis(300); // then the panel shows on plain glass rather than wait on
 const ICON_CACHE: usize = 48; // icons kept, apps no longer running included, before the cache is trimmed
+
+const RECENT_MAX: usize = 64; // windows whose last use is remembered
 
 const TIMER_SHOW: usize = 1;
 const TIMER_POLL: usize = 2; // Alt released but its key-up missed (hook timed out, secure desktop): commit anyway
@@ -192,6 +195,33 @@ fn name_x(centre: f32, tw: f32, px: f32, pw: f32, s: f32) -> f32 {
     (centre - tw / 2.0).clamp(left, (px + pw - 12.0 * s - tw).max(left))
 }
 
+/// A window came to the front: first in RECENT. A dialog counts for the window that owns it.
+fn note_front(h: HWND) {
+    if h.0.is_null() || is_shell(h) {
+        return;
+    }
+    let root = unsafe { GetAncestor(h, GA_ROOTOWNER) };
+    let id = if root.0.is_null() { h.0 as isize } else { root.0 as isize };
+    RECENT.with(|r| {
+        let mut r = r.borrow_mut();
+        r.retain(|&w| w != id);
+        r.insert(0, id);
+        r.truncate(RECENT_MAX);
+    });
+}
+
+unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if obj == 0 {
+        note_front(h);
+    }
+}
+
+/// Where a window goes in the list, lowest first: by when it was last in front, the ones never seen there after
+/// those (they keep their Z-order), minimized ones last.
+fn rank(id: isize, minimized: bool, recent: &[isize]) -> (bool, usize) {
+    (minimized, recent.iter().position(|&w| w == id).unwrap_or(usize::MAX))
+}
+
 fn app_key(w: &AppWindow) -> String {
     match (&w.aumid, &w.exe) {
         (Some(a), _) => format!("aumid:{}", a.to_lowercase()),
@@ -293,10 +323,16 @@ impl Switcher {
         listed(on_desktop, monitor_of(h), self.this_screen, self.mon)
     }
 
-    /// Running apps, most recently used first (the z-order), one entry per app. Icons are not loaded here:
+    /// Running apps, most recently used first, one entry per app. The Z-order alone does not tell: an always-on-top
+    /// window is above the one in use, and Alt+Tab then "switched" to the app already in front. Icons are not loaded here:
     /// [`want_icons`](Self::want_icons) asks the loader thread, so a new app never holds up Alt+Tab.
     fn collect(&mut self) {
-        let wins: Vec<AppWindow> = self.shell.app_windows().into_iter().filter(|w| self.lists(w.hwnd)).collect();
+        let mut wins: Vec<AppWindow> = self.shell.app_windows().into_iter().filter(|w| self.lists(w.hwnd)).collect();
+        note_front(unsafe { GetForegroundWindow() });
+        RECENT.with(|r| {
+            let r = r.borrow();
+            wins.sort_by_cached_key(|w| rank(w.hwnd.0 as isize, unsafe { IsIconic(w.hwnd) }.as_bool(), &r));
+        });
         let mut apps: Vec<App> = Vec::new();
         for w in &wins {
             let key = app_key(w);
@@ -743,6 +779,8 @@ impl Switcher {
 }
 
 thread_local! {
+    /// windows in the order they were last in front, newest first (the switcher thread's own)
+    static RECENT: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
     static STATE: std::cell::RefCell<Option<Switcher>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -950,6 +988,8 @@ pub fn start() {
             s.apps.clear();
         });
         hook_thread();
+        // kept for as long as the thread runs, which is as long as MacDock does
+        let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -1022,6 +1062,17 @@ mod tests {
             let path = format!(r"{}\target\{file}.png", env!("CARGO_MANIFEST_DIR"));
             assert!(gfx::save_png(&path, pm.width(), pm.height(), pm.data()));
         }
+    }
+
+    #[test]
+    fn the_last_used_window_comes_right_after_the_one_in_front() {
+        // window 1 is always on top, so first in the Z-order, while 2 is the one in use
+        let mut wins = vec![(1, false), (2, false), (3, false), (4, true), (5, false)];
+        wins.sort_by_key(|&(id, min)| rank(id, min, &[2, 1, 4]));
+        // never in front: after those that were, as stacked; minimized: last, however recent
+        assert_eq!(wins.iter().map(|w| w.0).collect::<Vec<_>>(), [2, 1, 3, 5, 4]);
+        wins.sort_by_key(|&(id, min)| rank(id, min, &[1, 2, 4]));
+        assert_eq!(wins[..2], [(1, false), (2, false)]); // and back again
     }
 
     #[test]
