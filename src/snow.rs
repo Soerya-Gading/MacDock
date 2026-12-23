@@ -241,7 +241,7 @@ pub fn set(on: bool) {
         HWND_SNOW.store(hwnd.0 as isize, Ordering::SeqCst);
         SNOW.with(|s| {
             if let Some(s) = s.borrow_mut().as_mut() {
-                s.set_running(true);
+                s.set_running(!HELD.load(Ordering::SeqCst));
             }
         });
         let mut m = MSG::default();
@@ -253,8 +253,14 @@ pub fn set(on: bool) {
     });
 }
 
-/// Hold the snow while a fullscreen app is in front (the window and its timer go away; set(true) resumes).
+/// What pause was last told: a hold asked for before the snow's window exists counts too.
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// Hold the snow while a fullscreen app is in front or the menu bar is tucked away (the window and its timer go away; set(true) resumes).
 pub fn pause(on: bool) {
+    if HELD.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
     let h = HWND_SNOW.load(Ordering::SeqCst);
     if h != 0 {
         unsafe {

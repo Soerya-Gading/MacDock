@@ -166,7 +166,7 @@ fn previews_hide() {
 }
 
 /// The pointer is the user's to point with: no button held, not hidden and not confined by the app in front.
-fn pointer_free() -> bool {
+pub fn pointer_free() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
     unsafe {
         if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
@@ -535,6 +535,14 @@ pub struct Dock {
     /// a full-screen app is in front on this screen: the dock stays away, and (FullscreenReveal) comes up over
     /// it while the pointer rests on the bottom edge
     fullscreen: bool,
+    /// a window is maximized on this screen and HideWhenMaximized is on: the dock auto-hides until it is gone
+    maximized: bool,
+    /// when the last maximized window left: the strip is reserved again a little later (see reserve)
+    unmaximized: Option<Instant>,
+    /// how far the picture on screen is slid (DIPs; infinite = the window is faded out, slid all the way)
+    shown_slide: f64,
+    /// sliding away, not in
+    sliding_out: bool,
     /// since when the pointer has been resting on the bottom edge under a full-screen app
     fs_edge_since: Option<Instant>,
     sig: String,
@@ -740,7 +748,7 @@ impl Dock {
             win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop: crate::backdrop::Backdrop::new(hwnd, display.primary), backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, behind: None, plate_base: None, glass_layer: None, over: None, wall_strip: None,
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
             plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
-            fullscreen: false, fs_edge_since: None,
+            fullscreen: false, maximized: false, unmaximized: None, shown_slide: f64::NAN, sliding_out: false, fs_edge_since: None,
             sig: String::new(), refreshes: 0, appbar: false, reserved: None,
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
@@ -771,7 +779,7 @@ impl Dock {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
-        if !self.cfg.auto_hide {
+        if !self.hides() {
             self.reserve();
         }
     }
@@ -809,6 +817,11 @@ impl Dock {
 
     /// Reserve the strip on the dock's edge so maximized windows stop short of it.
     fn reserve(&mut self) {
+        // Each change of the work area makes every app lay itself out again. Going from one maximized window to
+        // the next (minimize, restore) would do that twice, so wait for the desktop to stay bare; the refresh asks again.
+        if self.unmaximized.is_some_and(|t| t.elapsed() < crate::menubar::BARE) {
+            return;
+        }
         let t = ((self.plate_h() + self.bottom_gap() * 2.0) * self.dpi).round() as i32;
         let mut d = self.appbar_data();
         unsafe {
@@ -842,13 +855,13 @@ impl Dock {
     pub fn shell_restarted(&mut self) {
         self.appbar = false;
         self.reserved = None;
-        if !self.cfg.auto_hide {
+        if !self.hides() {
             self.reserve();
         }
     }
 
     pub fn ensure_reservation(&mut self) {
-        if self.reserved.is_none() && !self.cfg.auto_hide {
+        if self.reserved.is_none() && !self.hides() {
             self.reserve();
         }
     }
@@ -917,8 +930,7 @@ impl Dock {
             self.wake();
         }
         if old.auto_hide != self.cfg.auto_hide {
-            let on = self.cfg.auto_hide;
-            self.apply_auto_hide(on);
+            self.apply_auto_hide();
         }
         if old.fullscreen_reveal != self.cfg.fullscreen_reveal {
             self.fs_edge_since = None;
@@ -957,7 +969,7 @@ impl Dock {
             self.fit_b = f64::MAX;
             self.fit_icons();
             self.fit_window();
-            if !self.cfg.auto_hide {
+            if !self.hides() {
                 self.reserve();
             }
             self.drawn.clear();
@@ -978,11 +990,29 @@ impl Dock {
     pub fn set_auto_hide(&mut self, on: bool) {
         self.cfg.auto_hide = on;
         self.persist();
-        self.apply_auto_hide(on);
+        self.apply_auto_hide();
     }
 
-    fn apply_auto_hide(&mut self, on: bool) {
-        if on {
+    /// The dock slides away on its own now: always (AutoHide), or for the maximized window on its screen.
+    fn hides(&self) -> bool {
+        self.cfg.auto_hide || self.maximized
+    }
+
+    /// A maximized window arrived on this screen or the last one left (HideWhenMaximized; always false without it).
+    pub fn set_maximized(&mut self, on: bool) {
+        if on == self.maximized {
+            return;
+        }
+        self.maximized = on;
+        self.unmaximized = (!on).then(Instant::now);
+        if !self.cfg.auto_hide {
+            self.last_near = Instant::now(); // linger as when the pointer leaves, then slide away
+            self.apply_auto_hide();
+        }
+    }
+
+    fn apply_auto_hide(&mut self) {
+        if self.hides() {
             self.unreserve();
         } else {
             self.reserve();
@@ -994,7 +1024,7 @@ impl Dock {
     /// The bottom edge is watched for as long as the dock can be slid away: with auto-hide, and while a
     /// full-screen app is in front that the dock comes up over.
     fn sync_edge_timer(&self) {
-        let watch = self.cfg.auto_hide || (self.fullscreen && self.cfg.fullscreen_reveal);
+        let watch = self.hides() || (self.fullscreen && self.cfg.fullscreen_reveal);
         unsafe {
             if watch {
                 SetTimer(self.hwnd, TIMER_EDGE, EDGE_MS, None);
@@ -1020,7 +1050,7 @@ impl Dock {
     /// Show the dock for a moment even when hidden: a genie aiming at it, an app asking for attention.
     pub fn peek(&mut self, seconds: f64) {
         // not over a full-screen app: there only the pointer on the bottom edge brings the dock up
-        if !self.cfg.auto_hide || self.fullscreen {
+        if !self.hides() || self.fullscreen {
             return;
         }
         let until = Instant::now() + Duration::from_secs_f64(seconds);
@@ -1030,8 +1060,34 @@ impl Dock {
         self.wake();
     }
 
+    /// Nothing of the dock is on screen: no need to draw it or to capture what is behind it.
+    fn out_of_sight(&self) -> bool {
+        self.hidden || self.hide >= 1.0
+    }
+
+    /// Put the finished picture on screen, slid `slide` DIPs off its edge. Only the part still on this monitor is
+    /// shown (one may sit beyond the edge), and nothing is drawn again: it costs the same whatever the dock holds.
+    fn present_slid(&mut self, slide: f64, at: (i32, i32)) {
+        self.shown_slide = slide;
+        let Some(s) = self.surface.as_ref() else { return };
+        let (w, h) = (s.w as i32, s.h as i32);
+        let edge = self.edge();
+        if slide.is_infinite() {
+            s.present_part_alpha(self.hwnd, at, (0, 0), w, h, 0);
+            return;
+        }
+        let d = (slide * self.dpi).round() as i32;
+        match edge {
+            DockEdge::Bottom => s.present_part_alpha(self.hwnd, (at.0, at.1 + d.min(h - 1)), (0, 0), w, h - d, 255),
+            DockEdge::Left => s.present_part_alpha(self.hwnd, at, (d.min(w - 1), 0), w - d, h, 255),
+            DockEdge::Right => s.present_part_alpha(self.hwnd, (at.0 + d.min(w - 1), at.1), (0, 0), w - d, h, 255),
+        }
+    }
+
     fn slide(&self) -> f64 {
-        self.hide * (self.plate_h() + self.bottom_gap() + 3.0)
+        // the snow on the plate goes too (a heaped bank is the tallest): a sliver of it stayed on the screen's edge
+        let snow = if self.cfg.festive() && self.cfg.snow && !self.edge().vertical() { 40.0 } else { 0.0 };
+        self.hide * (self.plate_h() + self.bottom_gap() + 3.0 + snow)
     }
 
     // -------------------------------------------------------------- display changes
@@ -1051,7 +1107,7 @@ impl Dock {
         (self.screen_w, self.screen_h, self.dpi) = self.display.dimensions();
         self.fit_b = f64::MAX;
         self.fit_icons();
-        if !self.cfg.auto_hide {
+        if !self.hides() {
             self.reserve();
         }
         self.fit_window();
@@ -1132,7 +1188,7 @@ impl Dock {
         if on {
             self.conceal();
         } else if self.hidden {
-            if !self.cfg.auto_hide {
+            if !self.hides() {
                 self.hide = 0.0; // back where it rests, at once, as it left
             }
             self.reveal();
@@ -1163,6 +1219,9 @@ impl Dock {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             // game mode: poll slowly until the fullscreen app goes away
             SetTimer(self.hwnd, TIMER_REFRESH, 3000, None);
+        }
+        if let Some(b) = self.backdrop.as_mut() {
+            b.pause();
         }
         self.awake = false;
         self.surface = None; // its pixels are big; it comes back on the next frame
@@ -1541,7 +1600,7 @@ impl Dock {
         let next = if b >= self.cfg.icon_size { f64::MAX } else { b.floor() };
         if next != self.fit_b {
             self.fit_b = next;
-            if !self.cfg.auto_hide {
+            if !self.hides() {
                 self.reserve(); // the plate got shorter or taller
             }
             for it in &mut self.items {
@@ -2167,6 +2226,7 @@ impl Dock {
     /// Take in what changed behind the plate; repaint only when the strip under it really changed.
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
+        let off = self.out_of_sight();
         self.bd_last = self.clock.elapsed().as_secs_f64();
         let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) else { return };
         if frames {
@@ -2176,7 +2236,7 @@ impl Dock {
             b.handled(true);
             unsafe { SetTimer(self.hwnd, TIMER_BACKDROP_RECHECK, 400, None) };
         }
-        let ch = !self.hidden && b.update(b.region());
+        let ch = !off && b.update(b.region());
         if ch {
             self.backdrop_gen += 1;
             self.wake();
@@ -2348,7 +2408,7 @@ impl Dock {
 
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
         // up over a full-screen app, the dock slides away again like an auto-hiding one, whatever the setting
-        let slides = self.cfg.auto_hide || self.fullscreen;
+        let slides = self.hides() || self.fullscreen;
         let mut show = true;
         if slides {
             if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || previews_open() {
@@ -2356,8 +2416,10 @@ impl Dock {
             }
             // linger a moment after the pointer leaves, like macOS
             show = (now < self.peek_until && !self.fullscreen) || now_secs(now, self.last_near) < self.cfg.hide_delay_ms / 1000.0;
+            self.sliding_out = !show;
             self.hide = approach(self.hide, if show { 0.0 } else { 1.0 }, kh);
         } else {
+            self.sliding_out = false;
             self.hide = approach(self.hide, 0.0, kh);
         }
 
@@ -2639,10 +2701,10 @@ impl Dock {
         }
     }
 
-    fn frame_key(&self, plate_top: f64, plate_bottom: f64, win_x: f64, win_y: f64, slide: f64, px: (u32, u32)) -> Vec<u64> {
+    fn frame_key(&self, plate_top: f64, plate_bottom: f64, win_x: f64, win_y: f64, px: (u32, u32)) -> Vec<u64> {
         let f = |v: f64| v.to_bits();
         let mut k = vec![
-            px.0 as u64, px.1 as u64, f(win_x), f(win_y), f(slide), f(plate_top), f(plate_bottom), f(self.plate_left),
+            px.0 as u64, px.1 as u64, f(win_x), f(win_y), f(plate_top), f(plate_bottom), f(self.plate_left),
             f(self.plate_w), f(self.seps.iter().sum::<f64>() + self.seps.len() as f64 * 1e5), f(self.label_alpha), f(self.label_at.0), f(self.label_at.1),
             self.hovered.map_or(u64::MAX, |h| h as u64),
             self.label.as_ref().map_or(0, |l| l.1.data().as_ptr() as u64),
@@ -2681,6 +2743,17 @@ impl Dock {
         if self.surface.as_ref().map(|s| (s.w, s.h)) != Some((pw, ph)) {
             self.surface = Surface::new(pw.max(1), ph.max(1));
             self.drawn.clear();
+            self.shown_slide = f64::NAN;
+        }
+        if self.hide >= 1.0 {
+            // slid all the way out: faded out once, then left alone until it comes back
+            if !self.shown_slide.is_infinite() {
+                self.present_slid(f64::INFINITY, ((self.win_x() * dpi).round() as i32, (self.win_y() * dpi).round() as i32));
+            }
+            if let Some(b) = self.backdrop.as_mut() {
+                b.pause();
+            }
+            return;
         }
         // Cache the filtered label while the same icon is hovered.
         if let Some(i) = self.hovered {
@@ -2712,8 +2785,21 @@ impl Dock {
 
         // Re-rendering the plate costs ~10 ms of CPU on battery; when nothing it depends on has changed
         // (pointer resting on the dock, or the dock awake only because something else animates), skip it.
-        let key = self.frame_key(plate_top, plate_bottom, win_x, win_y, slide, (pw, ph));
-        if !self.drawn.is_empty() && key == self.drawn {
+        // back in sight: the captures were stopped, so draw the glass once even if nothing else changed
+        if !self.sliding_out && self.cfg.live_glass && self.glass.is_some() && self.backdrop.as_ref().is_some_and(|b| b.region() == Default::default()) {
+            self.drawn.clear();
+        }
+        // The slide is not part of the picture: it is drawn as at rest and moved as a whole when shown.
+        let key = self.frame_key(plate_top, plate_bottom, win_x, win_y, (pw, ph));
+        let at = ((win_x * dpi).round() as i32, (win_y * dpi).round() as i32);
+        // on its way out the glass keeps its last picture: refracting it anew for each frame of the slide took
+        // 20 ms a frame, and dragged the genie playing at the same time down to 20 fps
+        let n = key.len() - 1;
+        let still = !self.drawn.is_empty() && (key == self.drawn || (self.sliding_out && self.hide > 0.0 && key.len() == self.drawn.len() && key[..n] == self.drawn[..n]));
+        if still {
+            if self.shown_slide != slide {
+                self.present_slid(slide, at);
+            }
             return;
         }
         // only what is behind the plate changed: keep the icon layer, redraw just the glass under it
@@ -2721,7 +2807,7 @@ impl Dock {
         self.drawn = key;
         let edge = self.edge();
         let vertical = edge.vertical();
-        let (sox, soy) = self.slide_offset();
+        let (sox, soy) = (0.0f64, 0.0f64); // drawn at rest, see present_slid
         let (plx, ply, plw, plh) = self.plate_box();
         let icon_at = |along: f64, size: f64, bounce: f64| {
             let outer = match edge {
@@ -3120,11 +3206,13 @@ impl Dock {
             }
         }
         self.over = over;
-        let at = ((win_x * dpi).round() as i32, (win_y * dpi).round() as i32);
-        if partial {
+        if slide > 0.0 {
+            self.present_slid(slide, at);
+        } else if partial && self.shown_slide == 0.0 {
             surface.present_dirty(self.hwnd, at.0, at.1, pbox);
         } else {
             surface.present(self.hwnd, at.0, at.1);
+            self.shown_slide = 0.0;
         }
     }
 
@@ -3236,8 +3324,9 @@ impl Dock {
                 }
             }
             DockEv::BackdropRecheck => {
+                let off = self.out_of_sight();
                 if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
-                    if !self.hidden && b.update(b.region()) {
+                    if !off && b.update(b.region()) {
                         self.backdrop_gen += 1;
                         self.wake();
                     }
@@ -3248,8 +3337,9 @@ impl Dock {
                 self.backdrop_tick();
             }
             DockEv::BackdropReady => {
+                let off = self.out_of_sight();
                 if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
-                    if b.take() && !self.hidden {
+                    if !off && b.take() {
                         self.backdrop_gen += 1;
                         self.wake();
                     }
@@ -3267,7 +3357,7 @@ impl Dock {
                 self.apply_display();
             }
             DockEv::AppBar(ABN_POSCHANGED, _) => {
-                if !self.cfg.auto_hide {
+                if !self.hides() {
                     self.reserve();
                 }
             }

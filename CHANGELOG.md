@@ -6,6 +6,23 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Menu Bar → "Hide dock and menu bar for maximized windows" (`HideWhenMaximized`, off by default): while a
+  window is maximized, that screen's dock and the menu bar slide away and the window gets the whole screen. Rest the
+  pointer on the bottom or top edge to bring them back. They return by themselves once no window is maximized.
+- Settings → "Win+S opens Spotlight" (`WinSSpotlight`, off by default): Win+S opens Spotlight instead of Windows
+  Search. Win+Shift+S still takes a screenshot.
+- Hibernate in the logo menu, under Sleep, on PCs where hibernation is turned on.
+
+### Changed
+- The auto-hiding dock slides as one finished picture instead of being drawn again, glass and all, for every frame, which
+  took over 20 ms a frame and made the genie stutter when both ran. While it is out of sight it is not drawn and
+  nothing behind it is captured.
+
+### Fixed
+- The Windows taskbar no longer flickers at the bottom of the screen for a few seconds after a window is minimized.
+- An auto-hidden dock no longer leaves a sliver of the Christmas theme's snow on the screen's edge.
+
 ## [0.8.5] - 2026-12-19
 
 ### Fixed

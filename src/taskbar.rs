@@ -7,8 +7,9 @@ use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindowVisible, ShowWindow, ShowWindowAsync, SW_HIDE,
-    SW_SHOW,
+    FindWindowExW, GetClassNameW, GetLayeredWindowAttributes, GetShellWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SW_HIDE,
+    SW_SHOW, WS_EX_LAYERED,
 };
 
 const ABS_AUTOHIDE: isize = 1;
@@ -135,6 +136,31 @@ fn data(h: HWND, state: isize) -> APPBARDATA {
     APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(state), ..Default::default() }
 }
 
+/// Whether the bar is faded out by `fade` (Explorer never does that itself, so also one a killed MacDock left).
+unsafe fn faded(h: HWND) -> bool {
+    let (mut alpha, mut flags) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED.0 as isize != 0
+        && GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+        && flags.0 & LWA_ALPHA.0 != 0
+        && alpha == 0
+}
+
+/// Explorer shows the bar again several times in the seconds after a window is minimized, each time for a frame
+/// or two until on_show hides it: it flickered over the dock. Fully transparent, those frames show nothing.
+unsafe fn fade(h: HWND, out: bool) {
+    if faded(h) == out {
+        return;
+    }
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if out {
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA);
+    } else {
+        let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+    }
+}
+
 pub fn hide() {
     let Some((main, _)) = main_bar() else { return };
     unsafe {
@@ -151,6 +177,7 @@ pub fn hide() {
         }
         // async: a busy Explorer must not stall the dock's refresh, which calls this through keep_hidden
         for b in bars() {
+            fade(b, true);
             let _ = ShowWindowAsync(b, SW_HIDE);
         }
     }
@@ -177,6 +204,7 @@ pub fn restore(force: bool) {
         let mut d = data(main, if hidden { ORIGINAL.get() } else { 0 });
         appbar_message(ABM_SETSTATE, &mut d);
         for b in bars() {
+            fade(b, false);
             let _ = ShowWindow(b, SW_SHOW);
         }
     }

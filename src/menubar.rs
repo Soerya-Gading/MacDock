@@ -4,14 +4,14 @@
 //! behind it, reserved as an AppBar so maximized windows stop under it. Drawn only when something changes.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{GetSystemPowerStatus, IsPwrHibernateAllowed, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -40,6 +40,18 @@ const TIMER_WALLPAPER: usize = 3;
 /// the solid-menu-bar crossfade (about 150 ms of 16 ms steps)
 const TIMER_SOLID: usize = 4;
 const SOLID_STEP: f32 = 16.0 / 150.0;
+/// watching the top edge while a maximized window has the bar tucked away (HideWhenMaximized)
+const TIMER_EDGE: usize = 5;
+/// the bar sliding out or in
+const TIMER_SLIDE: usize = 6;
+const SLIDE_STEP: f32 = 16.0 / 180.0;
+/// how long the pointer rests on the top edge before the bar comes back: a maximized window's own tabs and
+/// buttons are up there
+const EDGE_DWELL: Duration = Duration::from_millis(250);
+/// how long the desktop has to stay without a maximized window before the bar and dock reserve their strips again
+pub const BARE: Duration = Duration::from_secs(3);
+/// how long the bar lingers after the pointer leaves it
+const EDGE_LINGER: Duration = Duration::from_millis(350);
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const VK_CONTROL: u8 = 0x11;
@@ -436,6 +448,14 @@ pub struct MenuBar {
     hidden: bool,
     /// up over a full-screen app: drawn on a dark strip of its own (see set_over_app)
     over_app: bool,
+    /// a maximized window has the screen (HideWhenMaximized): no reserved strip, and the bar is only there while
+    /// `shown`, brought back by the pointer on the top edge
+    tuck: bool,
+    untucked: Option<Instant>, // when it last ended (BARE)
+    shown: bool,
+    slide: f32, // 0 = in place, 1 = above the edge, its window hidden
+    edge_since: Option<Instant>,
+    last_near: Instant,
     tray: bool,
     ai: bool,
     battery_pct: bool,
@@ -473,7 +493,8 @@ impl MenuBar {
         let n = read_net();
         watch_net();
         MenuBar {
-            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
+            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false,
+            tuck: false, untucked: None, shown: false, slide: 0.0, edge_since: None, last_near: Instant::now(), tray, battery_pct,
             ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
@@ -529,6 +550,10 @@ impl MenuBar {
     }
 
     fn reserve(&mut self) {
+        // the maximized window has the whole screen, or left it a moment ago and the next one may be on its way
+        if self.tuck || self.untucked.is_some_and(|t| t.elapsed() < BARE) {
+            return;
+        }
         let mut d = self.appbar_data();
         unsafe {
             if !self.appbar {
@@ -590,10 +615,112 @@ impl MenuBar {
                 let _ = KillTimer(self.hwnd, TIMER_TICK);
             } else {
                 SetTimer(self.hwnd, TIMER_TICK, 1000, None);
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                if !self.away() {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
                 self.tick();
                 self.dirty = true;
                 self.render();
+            }
+        }
+    }
+
+    /// Slid out above the edge, its window hidden.
+    pub fn away(&self) -> bool {
+        self.tuck && !self.shown && self.slide >= 1.0
+    }
+
+    /// A maximized window took the primary screen, or the last one left (HideWhenMaximized).
+    pub fn set_tuck(&mut self, on: bool) {
+        if on == self.tuck {
+            return;
+        }
+        self.tuck = on;
+        self.untucked = (!on).then(Instant::now);
+        self.edge_since = None;
+        if on {
+            self.unreserve();
+            // still up: it lingers as when the pointer leaves it, then slides away (edge_poll)
+            self.shown = true;
+            self.last_near = Instant::now();
+            unsafe { SetTimer(self.hwnd, TIMER_EDGE, 60, None) };
+            // over a window its content needs the solid bar behind it, whatever MenuBarSolidWhenMaximized says
+            self.set_covered(true);
+        } else {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_EDGE);
+            }
+            self.shown = false;
+            self.reserve();
+            if !self.solid_opt {
+                self.set_covered(false);
+            }
+            self.start_slide();
+        }
+        self.render();
+    }
+
+    /// While tucked: the pointer resting on the top edge brings the bar back, leaving it sends it away again. Not
+    /// while a button is held or an app has hidden or confined the pointer, as for the dock over full screen.
+    fn edge_poll(&mut self) {
+        if !self.tuck || self.hidden {
+            return;
+        }
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        // the primary screen starts at 0,0
+        let within = |h: i32| p.x >= 0 && p.x < self.px(self.screen_w) && p.y >= 0 && p.y < h;
+        if self.shown {
+            if within(self.px(H) + 4) || self.open.is_some() {
+                self.last_near = Instant::now();
+            } else if self.last_near.elapsed() >= EDGE_LINGER {
+                self.shown = false;
+                self.start_slide();
+            }
+        } else if within(2) && crate::dock::pointer_free() {
+            if self.edge_since.get_or_insert_with(Instant::now).elapsed() >= EDGE_DWELL {
+                self.edge_since = None;
+                self.shown = true;
+                self.last_near = Instant::now();
+                self.start_slide();
+            }
+        } else {
+            self.edge_since = None;
+        }
+    }
+
+    fn start_slide(&mut self) {
+        let out = self.tuck && !self.shown;
+        if self.reduce_motion {
+            self.slide = if out { 1.0 } else { 0.0 };
+        }
+        self.dirty = true;
+        if !out && !self.hidden {
+            crate::snow::pause(false);
+            // draw it where it is now before showing it: the window still holds the picture it was hidden with
+            self.render();
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_SLIDE, 16, None) };
+    }
+
+    /// One frame of the slide. The picture moves, not the window: a monitor may sit above this one.
+    fn step_slide(&mut self) {
+        let target = if self.tuck && !self.shown { 1.0 } else { 0.0 };
+        self.slide = if self.slide < target { (self.slide + SLIDE_STEP).min(target) } else { (self.slide - SLIDE_STEP).max(target) };
+        self.dirty = true;
+        if self.slide == target {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_SLIDE);
+                if self.away() {
+                    crate::snow::pause(true);
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
             }
         }
     }
@@ -738,6 +865,8 @@ impl MenuBar {
                 self.load_frost();
             }
             BarEv::Timer(TIMER_SOLID) => self.step_solid(),
+            BarEv::Timer(TIMER_EDGE) => self.edge_poll(),
+            BarEv::Timer(TIMER_SLIDE) => self.step_slide(),
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
@@ -767,7 +896,7 @@ impl MenuBar {
     pub fn set_solid_option(&mut self, on: bool) {
         self.solid_opt = on;
         if !on {
-            self.set_covered(false);
+            self.set_covered(self.tuck);
             self.render();
         }
     }
@@ -780,11 +909,11 @@ impl MenuBar {
     /// Once per refresh (main.rs, next to the fullscreen check): is a maximized window under the bar? Asks Windows
     /// only while the option is on (a walk over the top-level windows); no hooks, no timer of its own.
     pub fn poll_covered(&mut self) {
-        if !self.solid_opt || self.hidden {
+        if !(self.solid_opt || self.tuck) || self.hidden {
             return;
         }
         // a full-screen window covers the bar too, but there the bar has its dark strip instead (set_over_app)
-        let covered = !self.over_app && unsafe { covers_bar(self.px(H)) };
+        let covered = !self.over_app && (self.tuck || unsafe { covers_bar(self.px(H)) });
         self.set_covered(covered);
         self.render();
     }
@@ -989,7 +1118,7 @@ impl MenuBar {
     }
 
     fn system_menu(&self) -> (Vec<Entry>, Vec<Do>) {
-        split(vec![
+        let mut v = vec![
             (Entry::item("About This PC"), Do::Launch("ms-settings:about")),
             match crate::update::available() {
                 Some((v, _)) => (Entry::item(crate::i18n::fill("Update Available: MacDock {}…", &v.to_string())), Do::OpenUpdate),
@@ -1015,7 +1144,14 @@ impl MenuBar {
             (Entry::item("Open MacDock at Login").checked(at_login()), Do::Login),
             (Entry::item("MacDock Settings…"), Do::Settings),
             (Entry::item("Quit MacDock"), Do::Quit),
-        ])
+        ];
+        // only where Windows can: hibernation is off on some PCs (powercfg /h off) and missing on others
+        if unsafe { IsPwrHibernateAllowed() }.as_bool() {
+            if let Some(i) = v.iter().position(|(_, d)| matches!(d, Do::Sleep)) {
+                v.insert(i + 1, (Entry::item("Hibernate"), Do::Hibernate));
+            }
+        }
+        split(v)
     }
 
     fn target_ok(&self) -> bool {
@@ -1069,6 +1205,8 @@ impl MenuBar {
             Do::Sleep => unsafe {
                 let _ = SetSuspendState(false, false, false);
             },
+            // shutdown.exe takes the shutdown privilege hibernating needs
+            Do::Hibernate => shell::run_hidden("shutdown.exe", "/h"),
             Do::Restart => {
                 if confirm(self.hwnd, crate::i18n::t("Restart now?")) {
                     shell::run_hidden("shutdown.exe", "/r /t 0");
@@ -1253,7 +1391,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
     }
 
     pub fn render(&mut self) {
-        if !self.dirty || self.hidden {
+        if !self.dirty || self.hidden || self.away() {
             return;
         }
         self.dirty = false;
@@ -1368,7 +1506,11 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
         if let Some(sf) = self.surface.as_mut() {
             // replace, not blend: the surface still holds the last frame
             let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
-            sf.pixmap().draw_pixmap(0, 0, pm.as_ref(), &copy, Transform::identity(), None);
+            let up = (self.slide * h as f32).round() as i32;
+            if up > 0 {
+                sf.pixmap().fill(Color::TRANSPARENT); // the part it has left
+            }
+            sf.pixmap().draw_pixmap(0, -up, pm.as_ref(), &copy, Transform::identity(), None);
             sf.present(self.hwnd, 0, 0);
         }
     }
@@ -1409,6 +1551,7 @@ enum Do {
     Sleep,
     Restart,
     ShutDown,
+    Hibernate,
     Lock,
     AutoHide,
     Opt(BarOpt),
@@ -1456,18 +1599,27 @@ unsafe fn covers_bar(bar_px: i32) -> bool {
     st.4
 }
 
+/// An app window is maximized on this monitor, in front or behind something smaller. Asked by the window's state
+/// and not its size: hiding dock and bar changes the size, which must not change the answer.
+pub fn maximized_on(d: &crate::display::Display) -> bool {
+    let mut st = (d.id, std::process::id(), false);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let st = &mut *(l.0 as *mut (windows::Win32::Graphics::Gdi::HMONITOR, u32, bool));
+        if IsZoomed(h).as_bool() && MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == st.0 && shown_app(h, st.1) {
+            st.2 = true;
+            return false.into(); // found one: stop
+        }
+        true.into()
+    }
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut st as *mut _ as isize));
+    }
+    st.2
+}
+
 /// This window is an app's maximized window on the bar's monitor. GetWindowRect includes the invisible resize
 /// border, hence the slack.
 unsafe fn covers(h: HWND, m: RECT, bar_px: i32, primary: windows::Win32::Graphics::Gdi::HMONITOR, me: u32) -> bool {
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-    if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || shell::window_pid(h) == me {
-        return false;
-    }
-    // tool windows, and click-through overlays the size of the screen (a GPU vendor's overlay) are no app
-    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0) as isize != 0 {
-        return false;
-    }
     let mut r = RECT::default();
     if GetWindowRect(h, &mut r).is_err() {
         return false;
@@ -1476,7 +1628,18 @@ unsafe fn covers(h: HWND, m: RECT, bar_px: i32, primary: windows::Win32::Graphic
     if !(r.left <= m.left + SLACK && r.right >= m.right - SLACK && r.top <= m.top + bar_px + 2 && r.bottom > m.top + bar_px) {
         return false;
     }
-    if MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != primary {
+    MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == primary && shown_app(h, me)
+}
+
+/// An app's window that is on screen: not ours, the shell's or an overlay's.
+unsafe fn shown_app(h: HWND, me: u32) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || shell::window_pid(h) == me {
+        return false;
+    }
+    // tool windows, and click-through overlays the size of the screen (a GPU vendor's overlay) are no app
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0) as isize != 0 {
         return false;
     }
     let mut cls = [0u16; 64];

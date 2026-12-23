@@ -723,7 +723,13 @@ impl Flyout {
         f.render();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
+            if !SetForegroundWindow(hwnd).as_bool() {
+                // opened by a key the hook took (Win+S): the app in front had the last input, not us. An empty input
+                // makes it ours, which is what SetForegroundWindow checks (as in shell::activate)
+                use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+                SendInput(&[INPUT::default()], size_of::<INPUT>() as i32);
+                let _ = SetForegroundWindow(hwnd);
+            }
             let _ = SetFocus(hwnd);
             let p = f.content.period_ms();
             if p > 0 {

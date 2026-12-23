@@ -34,6 +34,7 @@ pub enum Key {
     ThisScreen,
     PerWindow,
     WinSpotlight,
+    WinSSpotlight,
     /// Alt+Space opens Spotlight (main.rs registers the hotkey)
     SpotlightHotkey,
     BatteryPct,
@@ -75,6 +76,7 @@ pub enum Key {
     WindowDots,
     ClickCycles,
     MenuBarFullscreen,
+    HideMaximized,
     /// Alt+` cycles through an app's windows while the switcher is on
     AltBacktick,
 }
@@ -178,6 +180,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::WindowDots => Some(&mut c.window_dots),
         Key::ClickCycles => Some(&mut c.click_cycles),
         Key::MenuBarFullscreen => Some(&mut c.menu_bar_fullscreen),
+        Key::HideMaximized => Some(&mut c.hide_maximized),
         Key::DockTint => {
             let s = config::TINTS[(v.round() as usize).min(config::TINTS.len() - 1)];
             let changed = c.dock_tint != s;
@@ -223,6 +226,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::PerWindow => Some(&mut c.switcher_per_window),
         Key::AltBacktick => Some(&mut c.alt_backtick),
         Key::WinSpotlight => Some(&mut c.win_spotlight),
+        Key::WinSSpotlight => Some(&mut c.win_s_spotlight),
         Key::SpotlightHotkey => Some(&mut c.spotlight_hotkey),
         Key::BatteryPct => Some(&mut c.battery_percent),
         Key::SecondaryDocks => Some(&mut c.secondary_docks),
@@ -380,7 +384,10 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 bar.push(Row::Switch(Key::MenuBarFullscreen, "Menu bar over full-screen apps"));
             }
             v.push(("", bar));
-            v.push(("", vec![Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar")]));
+            v.push(("", vec![
+                Row::Switch(Key::HideMaximized, "Hide dock and menu bar for maximized windows"),
+                Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar"),
+            ]));
         }
         3 => {
             v.push(("", vec![Row::Switch(Key::Widgets, "Desktop widgets")]));
@@ -391,7 +398,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 tab.push(Row::Switch(Key::AltBacktick, "Alt+` switches between an app's windows"));
             }
             v.push(("", tab));
-            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SpotlightHotkey, "Alt+Space opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Bottom dock on every monitor")]));
+            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::WinSSpotlight, "Win+S opens Spotlight"), Row::Switch(Key::SpotlightHotkey, "Alt+Space opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Bottom dock on every monitor")]));
         }
         4 => {
             let mut a = vec![Row::Switch(Key::Genie, "Genie effect when minimizing")];
@@ -675,6 +682,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::WindowDots => b(c.window_dots),
         Key::ClickCycles => b(c.click_cycles),
         Key::MenuBarFullscreen => b(c.menu_bar_fullscreen),
+        Key::HideMaximized => b(c.hide_maximized),
         Key::DockTint => config::TINTS.iter().position(|l| *l == c.dock_tint).unwrap_or(0) as f64,
         // a #RRGGBB from config.json highlights none of the named ones
         Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
@@ -696,6 +704,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::PerWindow => b(c.switcher_per_window),
         Key::AltBacktick => b(c.alt_backtick),
         Key::WinSpotlight => b(c.win_spotlight),
+        Key::WinSSpotlight => b(c.win_s_spotlight),
         Key::SpotlightHotkey => b(c.spotlight_hotkey),
         Key::BatteryPct => b(c.battery_percent),
         Key::SecondaryDocks => b(c.secondary_docks),
@@ -716,13 +725,13 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 48] = [
+const ALL: [Key; 50] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce, Key::BounceUntilOpened,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::MenuBarSolid,
-    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
+    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen, Key::HideMaximized, Key::WinSSpotlight,
 ];
 
 fn id_of(k: Key) -> u32 {

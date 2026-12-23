@@ -146,6 +146,8 @@ fn now_ms() -> u64 {
 enum Job {
     Update(RECT),
     Clear,
+    /// stop the captures; the dock keeps the strips it has
+    Pause,
 }
 
 /// The worker's side: the captures and the device they live on.
@@ -175,13 +177,31 @@ fn spawn_worker(notify: isize, pending: Arc<AtomicBool>, shared: Arc<Shared>) ->
             let mut c = Captures {
                 dev, ctx, rt, caps: HashMap::new(), order: Vec::new(), notify, pending, staging: None, region: RECT::default(), closer,
             };
+            // after a pause, hold the new strips until every window has sent its first frame: until then the dock
+            // shows what it had, not a flash of bare wallpaper
+            let (mut paused, mut resumed, mut held) = (false, None::<std::time::Instant>, false);
             while let Ok(mut job) = rx.recv() {
                 while let Ok(j) = rx.try_recv() {
                     job = j; // only the latest region matters
                 }
                 shared.busy_since.store(now_ms(), Ordering::Relaxed);
                 let changed = match job {
-                    Job::Update(r) => c.update(r),
+                    Job::Update(r) => {
+                        // the dock still has the picture from before the pause: whatever is there now replaces it, also
+                        // when that is nothing (the bare desktop, which update alone calls unchanged)
+                        let back = std::mem::take(&mut paused);
+                        if back {
+                            resumed = Some(std::time::Instant::now());
+                        }
+                        let ch = c.update(r) || held || back;
+                        held = ch && resumed.is_some_and(|t| t.elapsed().as_millis() < 500) && c.waiting();
+                        ch && !held
+                    }
+                    Job::Pause => {
+                        c.clear();
+                        (paused, held) = (true, false);
+                        false
+                    }
                     Job::Clear => {
                         c.clear();
                         true
@@ -281,6 +301,11 @@ fn windows_under(region: &RECT) -> Vec<(isize, RECT)> {
 }
 
 impl Captures {
+    /// A window behind the dock has not sent its first frame yet.
+    fn waiting(&self) -> bool {
+        self.order.iter().filter_map(|h| self.caps.get(h)).any(|c| c.latest.get().lock().is_ok_and(|l| l.tex.is_none()))
+    }
+
     fn clear(&mut self) {
         self.caps.clear();
         self.order.clear();
@@ -479,6 +504,8 @@ pub struct Backdrop {
     jobs: Option<Sender<Job>>, // None: live glass is off (no worker would start, or too many got stuck)
     restarts: u32,
     strips: Vec<Strip>,
+    /// the window in front when the captures were paused
+    paused_on: Option<isize>,
     region: RECT,
     /// the screen columns the dock shows (left, right): strips that change only outside them do not count as a change
     watch: (i32, i32),
@@ -502,7 +529,7 @@ impl Backdrop {
                     SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 }
             }
-            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default(), watch: (i32::MIN, i32::MAX) })
+            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), paused_on: None, region: RECT::default(), watch: (i32::MIN, i32::MAX) })
         }
     }
 
@@ -522,9 +549,21 @@ impl Backdrop {
         self.send(Job::Clear);
     }
 
+    /// The dock is out of sight: stop every capture until the next update, but keep the last picture for its return.
+    pub fn pause(&mut self) {
+        if self.region != RECT::default() {
+            self.region = RECT::default(); // start again on the next render
+            self.paused_on = Some(unsafe { GetForegroundWindow() }.0 as isize);
+            self.send(Job::Pause);
+        }
+    }
+
     /// Ask the worker to bring the captures in line with the windows behind `region` (screen pixels). True when
     /// what the dock shows changed since the last call: strips arrived, or a stuck worker was dropped.
     pub fn update(&mut self, region: RECT) -> bool {
+        if self.paused_on.take().is_some_and(|h| h != unsafe { GetForegroundWindow() }.0 as isize) {
+            self.strips.clear(); // another app is in front now: plain wallpaper glass until its first frame, not the old app
+        }
         self.region = region;
         self.send(Job::Update(region));
         self.take()

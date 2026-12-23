@@ -217,6 +217,18 @@ impl App {
         let found = fullscreen_window(self.fs_window.map(|h| HWND(h as *mut _)));
         self.fs_window = found.map(|(h, _)| h.0 as isize);
         let full_rect = found.map(|(_, r)| r);
+        // HideWhenMaximized: before the full-screen part, so leaving full screen for a maximized window does not
+        // flash dock and bar up first
+        let tucks = self.dock.cfg.hide_maximized;
+        for d in &mut self.secondary {
+            d.set_maximized(tucks && menubar::maximized_on(&d.display));
+        }
+        self.dock.set_maximized(tucks && menubar::maximized_on(&self.dock.display));
+        if let Some(b) = self.bar.as_mut() {
+            // a browser in F11 keeps its maximized flag: there MenuBarFullscreen decides
+            let over_fs = full_rect == Some(self.dock.display.rect) && self.dock.cfg.menu_bar_fullscreen;
+            b.set_tuck(tucks && !over_fs && menubar::maximized_on(&display::Display::primary()));
+        }
         // each dock steps aside for a full-screen app on its own screen (and can be brought up over it from
         // that screen's bottom edge: Dock::set_fullscreen)
         for d in &mut self.secondary {
@@ -229,7 +241,6 @@ impl App {
             if let Some(g) = self.genie.as_mut() {
                 g.pause(on); // game mode: nothing of ours in the input path
             }
-            snow::pause(on);
             widgets::pause(on);
             if !on {
                 taskbar::keep_hidden(); // Explorer re-shows it as the fullscreen app leaves
@@ -256,6 +267,8 @@ impl App {
                 }
             }
         }
+        // the snow falls from the bar: gone with it
+        snow::pause(on || self.bar.as_ref().is_some_and(|b| b.away()));
         // the same refresh asks whether a maximized window sits under the bar (its solid mode, if on)
         if let Some(b) = self.bar.as_mut() {
             b.poll_covered();
@@ -409,10 +422,10 @@ impl App {
                 }
                 let c = self.dock.config().clone();
                 match k {
-                    Key::WinSpotlight => winkey::set(c.win_spotlight),
+                    Key::WinSpotlight | Key::WinSSpotlight => winkey::set(c.win_spotlight, c.win_s_spotlight),
                     Key::SpotlightHotkey => set_spotlight_hotkey(c.spotlight_hotkey),
                     Key::AltBacktick => switcher::set_backtick(c.alt_backtick),
-                    Key::MenuBarFullscreen => self.update_fullscreen(),
+                    Key::MenuBarFullscreen | Key::HideMaximized => self.update_fullscreen(),
                     Key::Genie => {
                         if c.genie && self.genie.is_none() {
                             let mut g = genie::Genie::new();
@@ -940,7 +953,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         fan::start();
     }
     picker::start();
-    winkey::set(app.dock.config().win_spotlight);
+    winkey::set(app.dock.config().win_spotlight, app.dock.config().win_s_spotlight);
     snow::set(app.dock.config().snowing());
     update::cleanup();
     if app.dock.config().update_check {

@@ -43,6 +43,8 @@ pub struct Config {
     pub window_fan: bool,
     /// A tap of the Windows key opens Spotlight instead of Start.
     pub win_spotlight: bool,
+    /// Win+S opens Spotlight instead of Windows Search (off, the default).
+    pub win_s_spotlight: bool,
     /// Alt+Space opens Spotlight. On by default as it always was; off leaves the key to launchers such as Flow Launcher.
     pub spotlight_hotkey: bool,
     /// Christmas touches (snow, festive dock dots, calendar countdown): "auto" (December only), "on", "off"
@@ -114,6 +116,10 @@ pub struct Config {
     /// away with the dock until that app leaves). Exclusive full screen, which nothing can be drawn over, still
     /// sends it away.
     pub menu_bar_fullscreen: bool,
+    /// While a window is maximized on a screen, that screen's dock and the menu bar slide away and the window gets
+    /// the whole screen; resting the pointer on their edge brings them back (off, the default: a maximized window
+    /// stops at them).
+    pub hide_maximized: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
@@ -336,6 +342,7 @@ impl Default for Config {
             show_recents: true,
             update_check: true,
             window_fan: true,
+            win_s_spotlight: false,
             win_spotlight: false,
             spotlight_hotkey: true, // as it has always been; Flow Launcher and the like can ask for the key off
             seasonal: "auto".into(),
@@ -368,6 +375,7 @@ impl Default for Config {
             window_preview: "fan".into(),
             window_dots: false,
             click_cycles: false,
+            hide_maximized: false,
             menu_bar_fullscreen: false, // a full-screen video keeps the whole screen unless asked
             extra: Map::new(),
         }
@@ -417,6 +425,7 @@ impl Config {
         b("UpdateCheck", &mut c.update_check);
         b("WindowFan", &mut c.window_fan);
         b("WinKeySpotlight", &mut c.win_spotlight);
+        b("WinSSpotlight", &mut c.win_s_spotlight);
         b("SpotlightHotkey", &mut c.spotlight_hotkey);
         b("Snow", &mut c.snow);
         b("DownloadsStack", &mut c.downloads_stack);
@@ -438,6 +447,7 @@ impl Config {
         b("WindowDots", &mut c.window_dots);
         b("ClickCycles", &mut c.click_cycles);
         b("MenuBarFullscreen", &mut c.menu_bar_fullscreen);
+        b("HideWhenMaximized", &mut c.hide_maximized);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -584,6 +594,8 @@ impl Config {
         m.insert("DockGap".into(), json!(self.dock_gap));
         m.insert("DockPosition".into(), json!(self.dock_position));
         m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
+        m.insert("HideWhenMaximized".into(), json!(self.hide_maximized));
+        m.insert("WinSSpotlight".into(), json!(self.win_s_spotlight));
         Value::Object(m)
     }
 
@@ -722,6 +734,22 @@ mod tests {
         assert_eq!(Config::from_value(Some(json!({ "SecondaryDocks": "false", "AppsInDock": true }))).unwrap().secondary_docks, true);
         let legacy_saved = legacy.to_value();
         assert_eq!(legacy_saved["SecondaryDocks"], Value::Bool(true));
+    }
+
+    #[test]
+    fn win_s_is_off_by_default_and_round_trips() {
+        assert!(!Config::default().win_s_spotlight);
+        let on = Config::from_value(Some(json!({ "WinSSpotlight": true, "AppsInDock": true }))).unwrap();
+        assert!(on.win_s_spotlight && !on.win_spotlight);
+        assert_eq!(on.to_value()["WinSSpotlight"], Value::Bool(true));
+    }
+
+    #[test]
+    fn hide_when_maximized_is_off_by_default_and_round_trips() {
+        assert!(!Config::default().hide_maximized);
+        let on = Config::from_value(Some(json!({ "HideWhenMaximized": true, "AppsInDock": true }))).unwrap();
+        assert!(on.hide_maximized && !on.auto_hide);
+        assert_eq!(on.to_value()["HideWhenMaximized"], Value::Bool(true));
     }
 
     #[test]

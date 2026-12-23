@@ -269,6 +269,8 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
 | `FullscreenReveal` | `false` | Resting the pointer on the dock's screen edge brings it up over a full-screen app |
 | `MenuBarFullscreen` | `false` | The menu bar stays visible, on top, while a full-screen app is in front |
+| `WinSSpotlight` | `false` | Win+S opens Spotlight instead of Windows Search (Win+Shift+S still takes a screenshot) |
+| `HideWhenMaximized` | `false` | While a window is maximized, the dock and menu bar slide away and it gets the whole screen; resting the pointer on their screen edge brings them back |
 | `WindowFan` | `true` | Resting on an app with two or more windows shows them inward from its icon: above a bottom dock, beside a side dock |
 | `WindowPreview` | `"fan"` | How they are shown: `"fan"` (the hand of cards) or `"picker"` (a row of live previews with titles and close buttons) |
 | `WindowDots` | `false` | A running dot per window, up to three, on the screen-edge side of the icon (off = always one) |
