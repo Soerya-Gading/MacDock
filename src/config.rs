@@ -33,6 +33,8 @@ pub struct Config {
     pub claude_usage_oauth: bool,
     /// Dock item key → image or exe the user picked as its icon (right-click → Change Icon…).
     pub icon_overrides: Map<String, Value>,
+    /// search word -> name of the app it finds first
+    pub search_aliases: Map<String, Value>,
     /// Up to 3 apps that ran unpinned and quit, newest first, shown after a divider like macOS
     /// ({Key, Launch, Exe, Aumid, Name}).
     pub recent: Vec<Value>,
@@ -338,6 +340,7 @@ impl Default for Config {
             claude_limit_5h: None,
             claude_usage_oauth: false,
             icon_overrides: Map::new(),
+            search_aliases: Map::new(),
             recent: Vec::new(),
             show_recents: true,
             update_check: true,
@@ -503,6 +506,9 @@ impl Config {
         if let Some(Value::Object(o)) = v.remove("IconOverrides") {
             c.icon_overrides = o;
         }
+        if let Some(Value::Object(o)) = v.remove("SearchAliases") {
+            c.search_aliases = o;
+        }
         if let Some(Value::Array(p)) = v.remove("Pinned") {
             c.pinned = p.iter().filter_map(|s| s.as_str().map(String::from)).collect();
         }
@@ -550,6 +556,7 @@ impl Config {
             "ClaudeLimit5h": self.claude_limit_5h,
             "ClaudeUsageOAuth": self.claude_usage_oauth,
             "IconOverrides": self.icon_overrides,
+            "SearchAliases": self.search_aliases,
             "Recent": self.recent,
             "ShowRecents": self.show_recents,
             "UpdateCheck": self.update_check,

@@ -391,11 +391,11 @@ impl Spotlight {
         }
         self.sum = calc(&q).map(format_number);
         let used = |spec: &str| self.used.iter().position(|u| u == spec).unwrap_or(usize::MAX);
-        let mut apps: Vec<(u8, usize, usize, usize)> = self
+        let mut apps: Vec<(u8, bool, usize, usize, usize)> = self
             .apps
             .iter()
             .enumerate()
-            .filter_map(|(i, a)| a.search_rank(&q).map(|r| (r, used(&a.spec), a.name.len(), i)))
+            .filter_map(|(i, a)| a.search_rank(&q).map(|r| (r, !a.called(&q), used(&a.spec), a.name.len(), i)))
             .collect();
         apps.sort();
         let mut pages: Vec<(u8, usize, usize)> =
@@ -409,7 +409,7 @@ impl Spotlight {
         // groups in the order of their best match (apps first on a tie), each sure of a few rows, the rest
         // shared out in that order
         let mut groups: Vec<(u8, usize, Vec<Hit>)> = vec![
-            (apps.first().map_or(u8::MAX, |a| a.0), 5, apps.iter().map(|a| Hit::App(a.3)).collect()),
+            (apps.first().map_or(u8::MAX, |a| a.0), 5, apps.iter().map(|a| Hit::App(a.4)).collect()),
             (pages.first().map_or(u8::MAX, |p| p.0), 2, pages.iter().map(|p| Hit::Setting(p.2)).collect()),
             (files.first().map_or(u8::MAX, |f| f.0), 2, files.iter().map(|f| Hit::File(f.1)).collect()),
         ];
@@ -753,6 +753,22 @@ mod tests {
         s.used = vec!["shell:AppsFolder\\Camera".into()];
         typed(&mut s, "ca");
         assert_eq!(app_names(&s), ["Camera", "Calendar", "Calculator"]);
+    }
+
+    #[test]
+    fn an_app_called_by_its_file_or_an_alias_comes_first() {
+        let mut s = spot(&["Git CMD", "Command Prompt", "File Explorer", "Arke Test"]);
+        s.apps[1].spec = r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe".into();
+        s.used = vec!["shell:AppsFolder\\Git CMD".into(), "shell:AppsFolder\\File Explorer".into()]; // opened lately: still second
+        typed(&mut s, "cmd");
+        assert_eq!(app_names(&s), ["Command Prompt", "Git CMD"]);
+        typed(&mut s, "git cmd");
+        assert_eq!(app_names(&s)[0], "Git CMD");
+        crate::launchpad::ALIASES.lock().unwrap().extend([("file manager".to_string(), "arke test".to_string()), ("file explorer".into(), "arke test".into())]);
+        for q in ["file", "file manager", "file explorer"] {
+            typed(&mut s, q);
+            assert_eq!(app_names(&s)[0], "Arke Test", "{q}");
+        }
     }
 
     #[test]

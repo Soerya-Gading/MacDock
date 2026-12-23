@@ -30,6 +30,9 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn search_rank(&self, query: &str) -> Option<u8> {
+        if self.called(query) {
+            return Some(0);
+        }
         let original = rank(&self.name.to_lowercase(), query);
         if self.spec == "macdock:settings" {
             original.into_iter().chain(rank(&self.display_name().to_lowercase(), query)).min()
@@ -38,12 +41,25 @@ impl App {
         }
     }
 
+    /// The search names this very app: its program file ("cmd" is cmd.exe, not Git CMD), or the start of a word
+    /// the SearchAliases setting gives it. Such an app comes before every other match.
+    pub(crate) fn called(&self, query: &str) -> bool {
+        let file = self.spec.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        if file.strip_suffix(".exe").is_some_and(|stem| stem == query) {
+            return true;
+        }
+        let name = self.name.to_lowercase();
+        query.chars().count() >= 2 && ALIASES.lock().is_ok_and(|a| a.iter().any(|(word, app)| *app == name && word.starts_with(query)))
+    }
+
     pub(crate) fn display_name(&self) -> &str {
         if self.spec == "macdock:settings" { t("MacDock Settings") } else { &self.name }
     }
 }
 
 pub(crate) static CATALOG: Mutex<Vec<App>> = Mutex::new(Vec::new());
+/// the SearchAliases setting, lower case: (search word, app name)
+pub(crate) static ALIASES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static LOADING: AtomicBool = AtomicBool::new(false);
 /// the open panel's window, which the worker tells about new data (0 = none)
 pub(crate) static NOTIFY: AtomicIsize = AtomicIsize::new(0);
@@ -195,6 +211,10 @@ pub(crate) fn load_now() {
 }
 
 pub(crate) fn refresh() {
+    let words = crate::config::Config::load().search_aliases;
+    if let Ok(mut a) = ALIASES.lock() {
+        *a = words.iter().filter_map(|(w, app)| Some((w.trim().to_lowercase(), app.as_str()?.trim().to_lowercase()))).collect();
+    }
     if LOADING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -313,14 +333,14 @@ impl Launchpad {
             self.shown = (0..self.apps.len()).collect();
         } else {
             // names starting with the query first, then words starting with it, then anywhere in the name
-            let mut hits: Vec<(u8, usize)> = self
+            let mut hits: Vec<(u8, bool, usize)> = self
                 .apps
                 .iter()
                 .enumerate()
-                .filter_map(|(i, a)| a.search_rank(&q).map(|r| (r, i)))
+                .filter_map(|(i, a)| a.search_rank(&q).map(|r| (r, !a.called(&q), i)))
                 .collect();
             hits.sort();
-            self.shown = hits.into_iter().map(|h| h.1).collect();
+            self.shown = hits.into_iter().map(|h| h.2).collect();
         }
         let pages = self.pages();
         self.page = self.page.min(pages - 1);

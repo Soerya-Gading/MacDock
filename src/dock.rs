@@ -440,6 +440,8 @@ fn running_identity(w: &AppWindow) -> String {
 fn launcher_of(pinned: &str, running: &str) -> bool {
     let p = std::path::Path::new(pinned);
     let (Some(dir), Some(file)) = (p.parent(), p.file_name()) else { return false };
+    // Scoop: the shortcut goes through …\app\current, a link to the version folder the process then runs from
+    let dir = if dir.file_name().is_some_and(|d| d.eq_ignore_ascii_case("current")) { dir.parent().unwrap_or(dir) } else { dir };
     let prefix = format!("{}\\", dir.to_string_lossy());
     if running.len() <= prefix.len() || !running.is_char_boundary(prefix.len()) || !eq_ic(&running[..prefix.len()], &prefix) {
         return false;
@@ -3683,6 +3685,10 @@ mod item_identity_tests {
 
     #[test]
     fn launcher_fallback_still_matches_squirrel_apps() {
+        let pin = r"C:\Users\me\scoop\apps\arke\current\arke.exe";
+        assert!(launcher_of(pin, r"C:\Users\me\scoop\apps\arke\0.14.2\arke.exe"));
+        assert!(!launcher_of(pin, r"C:\Users\me\scoop\apps\arke\0.14.2\other.exe"));
+        assert!(!launcher_of(pin, r"C:\Users\me\scoop\apps\other\1.0\arke.exe"));
         assert!(launcher_of(r"C:\\App\\Update.exe", r"C:\\App\\app-1.2.3\\App.exe"));
         assert!(!launcher_of(r"C:\\App\\Update.exe", r"C:\\Other\\App.exe"));
     }

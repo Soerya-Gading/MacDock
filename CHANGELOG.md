@@ -13,6 +13,8 @@ Each release on GitHub uses its section from this file as its notes.
 - Settings → "Win+S opens Spotlight" (`WinSSpotlight`, off by default): Win+S opens Spotlight instead of Windows
   Search. Win+Shift+S still takes a screenshot.
 - Hibernate in the logo menu, under Sleep, on PCs where hibernation is turned on.
+- `SearchAliases` in config.json: search words that find an app of your choice first, such as "file manager" for another
+  file manager than File Explorer.
 
 ### Changed
 - The auto-hiding dock slides as one finished picture instead of being drawn again, glass and all, for every frame, which
@@ -20,6 +22,8 @@ Each release on GitHub uses its section from this file as its notes.
   nothing behind it is captured.
 
 ### Fixed
+- Searching for a program by its file name finds that program first: "cmd" is Command Prompt, not Git CMD.
+- A pinned app installed with Scoop no longer gets a second dock icon while it runs.
 - Alt+Tab goes back and forth between the last two apps also when one of them has an always-on-top window. It took
   the stacking order for the order of use, and so stayed on the app already in front.
 - The desktop widgets no longer disappear behind the desktop after Show desktop (Win+D). With every window already
