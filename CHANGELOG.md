@@ -22,6 +22,8 @@ Each release on GitHub uses its section from this file as its notes.
   nothing behind it is captured.
 
 ### Fixed
+- The desktop widgets stay below the menu bar with "Hide dock and menu bar for maximized windows" on. They moved up under
+  it with a maximized window and came down again a few seconds after it was minimized.
 - Searching for a program by its file name finds that program first: "cmd" is Command Prompt, not Git CMD.
 - A pinned app installed with Scoop no longer gets a second dock icon while it runs.
 - Alt+Tab goes back and forth between the last two apps also when one of them has an always-on-top window. It took

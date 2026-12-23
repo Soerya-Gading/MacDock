@@ -515,6 +515,7 @@ impl MenuBar {
     }
 
     pub fn shutdown(&mut self) {
+        self.tuck = false; // gone for good, not just out of a maximized window's way
         self.unreserve();
         unsafe {
             let _ = DestroyWindow(self.hwnd);
@@ -550,6 +551,7 @@ impl MenuBar {
     }
 
     fn reserve(&mut self) {
+        crate::widgets::keep_clear_of(crate::widgets::BAR_STRIP, Some(RECT { left: 0, top: 0, right: self.px(self.screen_w), bottom: self.px(H) }));
         // the maximized window has the whole screen, or left it a moment ago and the next one may be on its way
         if self.tuck || self.untucked.is_some_and(|t| t.elapsed() < BARE) {
             return;
@@ -582,6 +584,9 @@ impl MenuBar {
     }
 
     fn unreserve(&mut self) {
+        if !self.tuck {
+            crate::widgets::keep_clear_of(crate::widgets::BAR_STRIP, None);
+        }
         if self.appbar {
             let mut d = self.appbar_data();
             unsafe {

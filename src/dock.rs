@@ -788,6 +788,7 @@ impl Dock {
 
     pub fn shutdown(&mut self) {
         self.unreserve();
+        self.tell_widgets(None);
         unsafe {
             let _ = DeregisterShellHookWindow(self.hwnd);
         }
@@ -814,6 +815,13 @@ impl Dock {
             uCallbackMessage: CB_APPBAR,
             uEdge: edge,
             ..Default::default()
+        }
+    }
+
+    /// The strip the desktop widgets keep clear of. They are on the primary screen: docks elsewhere don't matter.
+    fn tell_widgets(&self, strip: Option<windows::Win32::Foundation::RECT>) {
+        if self.display == Display::primary() {
+            crate::widgets::keep_clear_of(crate::widgets::DOCK_STRIP, strip);
         }
     }
 
@@ -846,6 +854,7 @@ impl Dock {
                 DockEdge::Bottom => d.rc.top = d.rc.bottom - t,
             }
             let requested = d.rc;
+            self.tell_widgets(Some(requested));
             if self.reserved != Some(requested) && crate::taskbar::appbar_message(ABM_SETPOS, &mut d) != 0 {
                 self.reserved = Some(d.rc);
                 self.wake();
@@ -869,6 +878,10 @@ impl Dock {
     }
 
     fn unreserve(&mut self) {
+        // for a maximized window the strip is only lent out; auto-hide gives it up
+        if self.cfg.auto_hide || !self.maximized {
+            self.tell_widgets(None);
+        }
         if self.appbar {
             let mut d = self.appbar_data();
             unsafe {

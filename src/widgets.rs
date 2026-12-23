@@ -279,13 +279,44 @@ fn disk() -> f32 {
     0.0
 }
 
-/// Work area (screen px): the menu bar and dock reserve their strips.
+/// The strips of the menu bar [0] and the dock [1]. Both give theirs back while a window is maximized
+/// (HideWhenMaximized), but the widgets keep clear of them all the same, or they would move up under the bar
+/// and down again each time.
+static STRIPS: std::sync::Mutex<[Option<RECT>; 2]> = std::sync::Mutex::new([None; 2]);
+pub const BAR_STRIP: usize = 0;
+pub const DOCK_STRIP: usize = 1;
+
+pub fn keep_clear_of(which: usize, strip: Option<RECT>) {
+    if let Ok(mut s) = STRIPS.lock() {
+        s[which] = strip;
+    }
+}
+
+/// `area` of `screen` without the strips on that screen.
+fn clear_of(mut area: RECT, screen: RECT, strips: &[Option<RECT>]) -> RECT {
+    for s in strips.iter().flatten() {
+        if s.left >= screen.right || s.right <= screen.left || s.top >= screen.bottom || s.bottom <= screen.top {
+            continue; // the dock may be on another monitor
+        }
+        if s.right - s.left >= s.bottom - s.top {
+            if s.top + s.bottom < screen.top + screen.bottom { area.top = area.top.max(s.bottom) } else { area.bottom = area.bottom.min(s.top) }
+        } else if s.left + s.right < screen.left + screen.right {
+            area.left = area.left.max(s.right);
+        } else {
+            area.right = area.right.min(s.left);
+        }
+    }
+    area
+}
+
+/// Where the widgets may be (screen px): the work area, always without the menu bar's and the dock's strips.
 fn work_area() -> RECT {
     let mut r = RECT::default();
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     }
-    r
+    let strips = STRIPS.lock().map(|s| *s).unwrap_or_default();
+    clear_of(r, crate::display::Display::primary().rect, &strips)
 }
 
 // ------------------------------------------------------------------ dates
@@ -1786,6 +1817,21 @@ mod tests {
         assert_eq!(countdown_target("14/07/2027", today), Some((2027, 7, 14)));
         assert_eq!(countdown_target("2027-02-30", today), None);
         assert_eq!(countdown_target("soon", today), None);
+    }
+
+    #[test]
+    fn widgets_keep_clear_of_strips_given_back() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let screen = r(0, 0, 1920, 1080);
+        let (bar, dock) = (Some(r(0, 0, 1920, 30)), Some(r(0, 990, 1920, 1080)));
+        // the same place whether the strips are reserved or a maximized window has the whole screen
+        let normal = r(0, 30, 1920, 990);
+        assert_eq!(clear_of(normal, screen, &[bar, dock]), normal);
+        assert_eq!(clear_of(screen, screen, &[bar, dock]), normal);
+        assert_eq!(clear_of(screen, screen, &[None, None]), screen);
+        assert_eq!(clear_of(screen, screen, &[bar, Some(r(0, 30, 90, 1080))]), r(90, 30, 1920, 1080));
+        assert_eq!(clear_of(screen, screen, &[bar, Some(r(1830, 30, 1920, 1080))]), r(0, 30, 1830, 1080));
+        assert_eq!(clear_of(screen, screen, &[bar, Some(r(1920, 990, 3840, 1080))]), r(0, 30, 1920, 1080));
     }
 
     fn fake(cfg: WidgetCfg) -> Widgets {
