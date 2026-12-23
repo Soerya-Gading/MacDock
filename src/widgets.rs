@@ -39,6 +39,10 @@ const TIMER_TICK: usize = 1;
 /// a new wallpaper has faded in: cut the glass again
 const TIMER_WALLPAPER: usize = 2;
 const TICK_MS: u32 = 5000;
+/// the window order is looked at again after a foreground change: this often, this many times (1.5 s)
+const TIMER_SETTLE: usize = 3;
+const SETTLE_MS: u32 = 30;
+const SETTLE_TICKS: u32 = 50;
 
 type Rgb = (u8, u8, u8);
 const WHITE: Rgb = (255, 255, 255);
@@ -56,23 +60,68 @@ const MONTHS: [&str; 12] = [
 
 thread_local! {
     static STATE: RefCell<Option<Widgets>> = const { RefCell::new(None) };
-    /// show desktop is on: the desktop window sits in the topmost band, so we must too to stay visible
-    static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// looks at the window order still to come (follow_desktop)
+    static SETTLE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn with<R>(f: impl FnOnce(&mut Widgets) -> R) -> Option<R> {
     STATE.with(|st| st.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
 
-/// Follow the desktop up while show desktop is on, back to the bottom when it ends.
-pub fn set_raised(on: bool) {
-    if RAISED.with(|r| r.replace(on)) == on {
+unsafe fn is_desktop(h: HWND) -> bool {
+    let mut cls = [0u16; 16];
+    let n = GetClassNameW(h, &mut cls) as usize;
+    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW")
+}
+
+/// The desktop window as it is seen: the first visible Progman or WorkerW from the top.
+unsafe fn desktop() -> Option<HWND> {
+    let mut h = GetTopWindow(None).unwrap_or_default();
+    while !h.0.is_null() {
+        if IsWindowVisible(h).as_bool() && is_desktop(h) {
+            return Some(h);
+        }
+        h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+    }
+    None
+}
+
+/// What to put the widgets `me` behind so that they lie right on the desktop, under every app: also while show
+/// desktop holds it above the app windows, and when an app was opened on top of it since.
+unsafe fn place_after(me: HWND) -> HWND {
+    let Some(d) = desktop() else { return HWND_BOTTOM };
+    let mut p = GetWindow(d, GW_HWNDPREV).unwrap_or_default();
+    if p == me {
+        p = GetWindow(me, GW_HWNDPREV).unwrap_or_default();
+    }
+    if p.0.is_null() || GetWindowLongPtrW(p, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 {
+        return HWND_TOPMOST; // nothing but topmost windows above the desktop: show desktop
+    }
+    p
+}
+
+/// Put the widgets back on the desktop if anything has come between the two.
+unsafe fn settle(me: HWND) {
+    let mut below = GetWindow(me, GW_HWNDNEXT).unwrap_or_default();
+    while !below.0.is_null() && !IsWindowVisible(below).as_bool() {
+        below = GetWindow(below, GW_HWNDNEXT).unwrap_or_default();
+    }
+    if !below.0.is_null() && is_desktop(below) && desktop() == Some(below) {
         return;
     }
-    with(|w| unsafe {
-        let after = if on { HWND_TOPMOST } else { HWND_BOTTOM };
-        let _ = SetWindowPos(w.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    });
+    let _ = SetWindowPos(me, place_after(me), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/// Another window came to the front. Explorer lifts and lowers the desktop somewhat before or after that, with no
+/// event of its own, so the order is looked at for a moment, not just once, and for as long as the desktop is in front.
+pub fn follow_desktop() {
+    if let Some(h) = with(|w| w.hwnd) {
+        SETTLE.with(|s| s.set(SETTLE_TICKS));
+        unsafe {
+            settle(h);
+            SetTimer(h, TIMER_SETTLE, SETTLE_MS, None);
+        }
+    }
 }
 
 /// Read the layout again from config.json (Edit Widgets changed it) and redraw.
@@ -326,7 +375,7 @@ impl Widgets {
             (p, _) => corner(p),
         };
         unsafe {
-            let after = if RAISED.with(|r| r.get()) { HWND_TOPMOST } else { HWND_BOTTOM };
+            let after = place_after(self.hwnd);
             let _ = SetWindowPos(self.hwnd, after, self.pos.0, self.pos.1, w, h, SWP_NOACTIVATE);
         }
         self.festive = crate::config::Config::load().festive();
@@ -613,7 +662,7 @@ impl Widgets {
             sf.present(self.hwnd, self.pos.0, self.pos.1);
         }
         unsafe {
-            let after = if RAISED.with(|r| r.get()) { HWND_TOPMOST } else { HWND_BOTTOM };
+            let after = place_after(self.hwnd);
             let _ = SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
@@ -1416,7 +1465,7 @@ impl Widgets {
         self.drag_moved = true;
         self.pos = (self.initial_pos.0 + dx, self.initial_pos.1 + dy);
         unsafe {
-            let after = if RAISED.with(|r| r.get()) { HWND_TOPMOST } else { HWND_BOTTOM };
+            let after = place_after(self.hwnd);
             let _ = SetWindowPos(self.hwnd, after, self.pos.0, self.pos.1, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
         if let Some(sf) = self.surface.as_mut() {
@@ -1553,7 +1602,17 @@ fn client_xy(lp: LPARAM) -> (f32, f32) {
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if wp.0 == TIMER_SETTLE => {
+            let left = SETTLE.with(|s| s.replace(s.get().saturating_sub(1)));
+            // with the desktop itself in front, Win+D lifts it without any foreground change: keep looking
+            if left <= 1 && !is_desktop(GetForegroundWindow()) {
+                let _ = KillTimer(h, TIMER_SETTLE);
+            }
+            settle(h);
+            return LRESULT(0);
+        }
         WM_TIMER if wp.0 == TIMER_TICK => {
+            settle(h);
             with(|w| w.render());
             return LRESULT(0);
         }
@@ -1583,9 +1642,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(0);
         }
         WM_WINDOWPOSCHANGING => {
-            // stay on the desktop: never above another window (with show desktop on, above the desktop window)
+            // stay on the desktop: never above another window
             let p = &mut *(lp.0 as *mut WINDOWPOS);
-            p.hwndInsertAfter = if RAISED.with(|r| r.get()) { HWND_TOPMOST } else { HWND_BOTTOM };
+            p.hwndInsertAfter = place_after(h);
             p.flags &= !SWP_NOZORDER;
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -1704,7 +1763,7 @@ pub fn start() {
         wd.place();
         wd.render();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, place_after(hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         STATE.with(|st| *st.borrow_mut() = Some(wd));
         SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
     }

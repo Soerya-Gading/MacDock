@@ -171,7 +171,7 @@ impl App {
 
     /// Show desktop (Win+D, the three-finger swipe down) lifts the desktop window into the topmost band,
     /// above topmost windows that were lower in it: dock, menu bar and widgets vanish and only the wallpaper
-    /// is left. Put ours back on top of it while the desktop is up, and the widgets back down after.
+    /// is left. Put ours back on top of it while the desktop is up; the widgets follow the desktop themselves.
     fn keep_over_desktop(&mut self, fg: HWND) {
         let up = is_desktop(fg) && desktop_raised();
         unsafe {
@@ -185,7 +185,7 @@ impl App {
                 }
             }
         }
-        widgets::set_raised(up);
+        widgets::follow_desktop();
     }
 
     /// Returns false to quit.

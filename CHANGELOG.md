@@ -20,6 +20,8 @@ Each release on GitHub uses its section from this file as its notes.
   nothing behind it is captured.
 
 ### Fixed
+- The desktop widgets no longer disappear behind the desktop after Show desktop (Win+D). With every window already
+  closed or minimized they stayed gone until another window came to the front.
 - The Windows taskbar no longer flickers at the bottom of the screen for a few seconds after a window is minimized.
 - An auto-hidden dock no longer leaves a sliver of the Christmas theme's snow on the screen's edge.
 
