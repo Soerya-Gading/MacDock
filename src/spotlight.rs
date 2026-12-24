@@ -27,6 +27,8 @@ const LIST_PAD: f32 = 9.0;
 const MAX_H: f32 = LIST_TOP + (MAX_ROWS + 1) as f32 * ROW + LIST_PAD;
 /// where the capsule's top sits, as a fraction of the screen height (macOS keeps it above the middle)
 const TOP: f32 = 0.22;
+/// the most characters the field takes (an address can be long)
+const MAX_QUERY: usize = 300;
 
 const ID_FIELD: u32 = 1;
 const ID_ROW: u32 = 10;
@@ -39,6 +41,13 @@ enum Hit {
     App(usize),
     /// one of the SearchSites
     Site(usize),
+    /// keep the website typed (`adding`) in the SearchSites, or take one out
+    AddSite,
+    RemoveSite(usize),
+    /// the query is a web address: open it
+    Address,
+    /// how to add a website
+    AddHint,
     Setting(usize),
     File(usize),
     Web,
@@ -315,6 +324,8 @@ pub struct Spotlight {
     /// the SearchSites setting: (name, address), and the Chrome profile they open in
     sites: Vec<(String, String)>,
     profile: String,
+    /// the website the query would add: (name, address)
+    adding: Option<(String, String)>,
     /// apps opened from here or the Apps window, newest first (their specs)
     used: Vec<String>,
     query: String,
@@ -371,6 +382,7 @@ impl Spotlight {
             recent: Vec::new(),
             sites: Vec::new(),
             profile: String::new(),
+            adding: None,
             used: Vec::new(),
             query: String::new(),
             hits: Vec::new(),
@@ -395,6 +407,7 @@ impl Spotlight {
         let keep = self.hits.get(self.sel).copied();
         self.hits.clear();
         self.sum = None;
+        self.adding = None;
         if q.is_empty() {
             self.sel = 0;
             return;
@@ -435,7 +448,22 @@ impl Spotlight {
             (files.first().map_or(u8::MAX, |f| f.0), 2, files.iter().map(|f| Hit::File(f.1)).collect()),
         ];
         groups.sort_by_key(|g| g.0);
-        let mut left = MAX_ROWS - usize::from(self.sum.is_some());
+        // "add gmail mail.google.com" and "remove gmail" come first; without the word an address is offered last
+        let typed = self.query.trim();
+        let asked = crate::sites::add_words(typed);
+        self.adding = crate::sites::entry(asked.unwrap_or(typed), asked.is_some());
+        let mut first: Vec<Hit> = Vec::new();
+        let mut last: Vec<Hit> = Vec::new();
+        if self.adding.is_some() {
+            if asked.is_some() { first.push(Hit::AddSite) } else { last.push(Hit::AddSite) }
+        } else if crate::sites::address(typed).is_some() {
+            last.push(Hit::Address);
+        }
+        if let Some(name) = crate::sites::remove_words(typed) {
+            let name = name.to_lowercase();
+            first.extend((0..self.sites.len()).filter(|&i| rank(&self.sites[i].0, &name).is_some_and(|r| r <= 3)).take(3).map(Hit::RemoveSite));
+        }
+        let mut left = MAX_ROWS - usize::from(self.sum.is_some()) - first.len() - last.len();
         let mut take = [0usize; 4];
         for (gi, g) in groups.iter().enumerate() {
             take[gi] = g.2.len().min(g.1).min(left);
@@ -449,16 +477,28 @@ impl Spotlight {
         if self.sum.is_some() {
             self.hits.push(Hit::Calc);
         }
+        self.hits.extend(first);
         for (gi, g) in groups.iter().enumerate() {
             self.hits.extend(g.2.iter().take(take[gi]));
         }
+        self.hits.extend(last);
         self.hits.push(Hit::Web);
+        if asked.is_some() && self.adding.is_none() && self.hits.len() <= MAX_ROWS {
+            self.hits.push(Hit::AddHint);
+        }
         let links: Vec<String> = self.hits.iter().filter_map(|h| if let Hit::File(i) = h { Some(self.recent[*i].link.clone()) } else { None }).collect();
         if !links.is_empty() {
             want_icons(links);
         }
         // new data under the same query keeps the row the user is on
         self.sel = keep.and_then(|k| self.hits.iter().position(|&h| h == k)).unwrap_or(0).min(self.rows().saturating_sub(1));
+    }
+
+    /// Put pasted text at the end of the query, on one line.
+    fn paste(&mut self, s: &str) {
+        let line = s.split(|c: char| c.is_control()).filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" ");
+        let q: String = format!("{}{}", self.query, line.trim()).chars().take(MAX_QUERY).collect();
+        self.set_query(q);
     }
 
     /// Rows under the field (none while the field is empty).
@@ -486,8 +526,37 @@ impl Spotlight {
         }
     }
 
-    fn open(&self, row: usize) -> Cmd {
+    /// Add (`url`) or take out a website: in the settings, and here at once.
+    fn edit_site(&mut self, name: String, url: Option<String>) {
+        let low = name.to_lowercase();
+        self.sites.retain(|s| s.0.to_lowercase() != low);
+        if let Some(u) = &url {
+            self.sites.push((name.clone(), u.clone()));
+        }
+        // the dock holds the settings and saves them
+        crate::push(crate::Ev::Settings(crate::fly_settings::Change::Site(name.clone(), url.clone())));
+        // its name shows the new website, ready to open
+        self.set_query(if url.is_some() { name } else { String::new() });
+    }
+
+    fn open(&mut self, row: usize) -> Cmd {
         match self.hits.get(row) {
+            Some(Hit::AddSite) => {
+                if let Some((name, url)) = self.adding.take() {
+                    self.edit_site(name, Some(url));
+                }
+                Cmd::None
+            }
+            Some(&Hit::RemoveSite(si)) => {
+                let name = self.sites[si].0.clone();
+                self.edit_site(name, None);
+                Cmd::None
+            }
+            Some(Hit::AddHint) => Cmd::None,
+            Some(Hit::Address) => match crate::sites::address(self.query.trim()) {
+                Some(url) => Cmd::Browse { url, profile: self.profile.clone() },
+                None => Cmd::None,
+            },
             Some(Hit::Calc) => self.sum.clone().map_or(Cmd::None, Cmd::Copy),
             Some(&Hit::App(ai)) => {
                 let spec = self.apps[ai].spec.clone();
@@ -540,6 +609,7 @@ impl Spotlight {
         };
         let view = self.h - BAR;
         let (hits, sel, q) = (self.hits.clone(), self.sel, self.query.trim().to_string());
+        let adding = self.adding.clone().unwrap_or_default();
         let (apps, recent, sites, sum) = (&self.apps, &self.recent, &self.sites, self.sum.as_deref().unwrap_or(""));
         ui.layer(-PAD.0, BAR, cw + 2.0 * PAD.0, view, 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], |ui| {
             ui.line(0.0, BAR + 0.5, cw, BAR + 0.5, 1.0, white(0x1F));
@@ -577,6 +647,22 @@ impl Spotlight {
                     Hit::Site(si) => {
                         tile(ui, '\u{E774}', (0x0A, 0x84, 0xFF, 0xFF));
                         (sites[si].0.clone(), t("Website"))
+                    }
+                    Hit::AddSite => {
+                        tile(ui, '\u{E710}', (0x30, 0xD1, 0x58, 0xFF));
+                        (format!("{}  \u{2192}  {}", adding.0, crate::sites::short(&adding.1)), t("Add Website"))
+                    }
+                    Hit::RemoveSite(si) => {
+                        tile(ui, '\u{E74D}', (0xFF, 0x45, 0x3A, 0xFF));
+                        (sites[si].0.clone(), t("Remove Website"))
+                    }
+                    Hit::Address => {
+                        tile(ui, '\u{E774}', (0x0A, 0x84, 0xFF, 0xFF));
+                        (q.clone(), t("Open Address"))
+                    }
+                    Hit::AddHint => {
+                        ui.glyph(14.0, ty, '\u{E710}', 15.0, white(fade(0xE0)));
+                        (t("Add a website: add name address").to_string(), "")
                     }
                     Hit::Setting(pi) => {
                         tile(ui, '\u{E713}', (0x8E, 0x8E, 0x93, 0xFF));
@@ -702,7 +788,13 @@ impl Content for Spotlight {
             }
             '\r' => return self.open(self.sel),
             '\t' => {}
-            c if !c.is_control() && self.query.chars().count() < 60 => {
+            // Ctrl+V
+            '\u{16}' => {
+                if let Some(s) = crate::shell::paste_text() {
+                    self.paste(&s);
+                }
+            }
+            c if !c.is_control() && self.query.chars().count() < MAX_QUERY => {
                 let q = format!("{}{c}", self.query);
                 self.set_query(q);
             }
@@ -815,6 +907,38 @@ mod tests {
     }
 
     #[test]
+    fn websites_are_added_and_removed_from_the_field() {
+        let mut s = spot(&["Add or Remove Programs", "GitHub Desktop"]);
+        s.profile = "Default".into();
+        typed(&mut s, "add gmail ");
+        assert_eq!(s.hits.last(), Some(&Hit::AddHint));
+        s.paste("https://mail.google.com/mail/U/0\r\n");
+        assert_eq!(s.hits[0], Hit::AddSite);
+        assert!(matches!(s.char('\r'), Cmd::None)); // stays open, on the new website
+        assert_eq!((s.query.as_str(), s.hits[0]), ("Gmail", Hit::Site(0)));
+        assert!(matches!(s.char('\r'), Cmd::Browse { url, .. } if url == "https://mail.google.com/mail/U/0"));
+        // the same name again replaces it
+        typed(&mut s, "add GMAIL gmail.com");
+        s.char('\r');
+        assert_eq!(s.sites, [("GMAIL".to_string(), "https://gmail.com".to_string())]);
+        // without "add" it is offered, after what matches
+        typed(&mut s, "docs docs.rs");
+        assert_eq!(s.hits, [Hit::AddSite, Hit::Web]);
+        typed(&mut s, "github.com/x");
+        assert!(matches!(s.char('\r'), Cmd::Browse { url, profile } if url == "https://github.com/x" && profile == "Default"));
+        typed(&mut s, "node.js");
+        assert_eq!(s.hits, [Hit::Web]);
+        typed(&mut s, "add");
+        assert_eq!(app_names(&s)[0], "Add or Remove Programs");
+        typed(&mut s, "remove gma");
+        assert_eq!(s.hits[0], Hit::RemoveSite(0));
+        assert!(matches!(s.char('\r'), Cmd::None));
+        assert!(s.sites.is_empty() && s.query.is_empty());
+        typed(&mut s, "remove");
+        assert_eq!(app_names(&s)[0], "Add or Remove Programs");
+    }
+
+    #[test]
     fn sums_are_worked_out_and_copied() {
         assert_eq!(calc("2+3*4"), Some(14.0));
         assert_eq!(calc("(1+2) * 3"), Some(9.0));
@@ -863,7 +987,8 @@ mod tests {
         typed(&mut s, "bluetooth");
         assert_eq!(s.hits[0], Hit::App(0));
         assert_eq!(page(&s), Some("ms-settings:bluetooth"));
-        match s.open(s.hits.iter().position(|h| matches!(h, Hit::Setting(_))).unwrap()) {
+        let row = s.hits.iter().position(|h| matches!(h, Hit::Setting(_))).unwrap();
+        match s.open(row) {
             Cmd::Launch(u) => assert_eq!(u, "ms-settings:bluetooth"),
             _ => panic!("a page opens its ms-settings: address"),
         }
@@ -897,7 +1022,7 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         crate::launchpad::load_now();
-        for (q, file) in [("co", "spotlight"), ("12*12", "spotlight_calc"), ("display", "spotlight_settings")] {
+        for (q, file) in [("co", "spotlight"), ("12*12", "spotlight_calc"), ("display", "spotlight_settings"), ("add gmail mail.google.com", "spotlight_add")] {
             let mut s = Spotlight::empty(Vec::new(), false);
             s.pick_up();
             s.recent = vec![Recent { name: "contract.pdf".into(), link: "C:\\x.lnk".into(), folder: false }, Recent { name: "Code".into(), link: "C:\\y.lnk".into(), folder: true }];

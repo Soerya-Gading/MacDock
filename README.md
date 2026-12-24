@@ -40,7 +40,7 @@ Same laptop, same wallpaper, a minute apart.
 | | |
 | --- | --- |
 | **Apps window** | macOS 26's replacement for Launchpad: a Liquid Glass window with a search field that has the typing at once, category chips, recent apps and every installed app. The Apps icon in the dock or the menu bar opens it; the full-screen Launchpad is still there in Settings |
-| **Spotlight** | The menu bar's magnifier or **Alt+Space**: a glass capsule that grows into results as you type, apps first, then a web search |
+| **Spotlight** | The menu bar's magnifier or **Alt+Space**: a glass capsule that grows into results as you type, apps first, then a web search. `add gmail mail.google.com` keeps a website, `gmail` opens it, `remove gmail` takes it out |
 | **Settings window** | A floating Mac-style window with traffic lights for every option, animation speeds included, in English, Indonesian or Simplified Chinese |
 | **Liquid Glass dock** | The plate shows the real windows behind it (live capture), bent at the rim like macOS 26, not a blurred wallpaper copy |
 | **Alt+Tab like Cmd+Tab** | One icon per app, most recent first, on a dark frosted panel. A quick tap flips to the previous app without the panel |
@@ -277,7 +277,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `ClickCycles` | `false` | Clicking the icon of the app in front goes to its next window (off = it minimizes them all) |
 | `IconOverrides` | `{}` | Item → image or exe used as its icon (set with right-click → Change Icon…) |
 | `SearchAliases` | `{}` | Search word → app name: that app comes first for the word in Spotlight and the Apps window, for example `{"file manager": "Arke", "task manager": "Argus"}` (edit the file; there is no switch in Settings) |
-| `SearchSites` | `{}` | Website name → address, found by name in Spotlight, for example `{"YouTube": "https://www.youtube.com/"}` (edit the file) |
+| `SearchSites` | `{}` | Website name → address, found by name in Spotlight, for example `{"YouTube": "https://www.youtube.com/"}` (or type `add youtube youtube.com` in Spotlight) |
 | `SitesChromeProfile` | `""` | Chrome profile folder those websites open in, such as `"Default"` or `"Profile 1"` (`chrome://version` shows it as Profile Path); empty = the default browser |
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
 | `ClaudeUsageOAuth` | `false` | Read Claude's real 5-hour / weekly limits from `api.anthropic.com/api/oauth/usage` with the login in `~/.claude/.credentials.json` |

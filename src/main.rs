@@ -16,6 +16,7 @@ mod dropfiles;
 mod fan;
 mod ai_usage;
 mod apps;
+mod sites;
 mod spotlight;
 mod claude_oauth;
 mod fly_ai;
@@ -401,6 +402,10 @@ impl App {
             }
             Change::OpenConfig => {
                 shell::launch(&config::path());
+                return true;
+            }
+            Change::Site(name, url) => {
+                self.dock.update_config(|c| c.set_site(&name, url));
                 return true;
             }
             Change::ResetAnimations => {

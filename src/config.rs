@@ -620,6 +620,15 @@ impl Config {
         Value::Object(m)
     }
 
+    /// Add a website to SearchSites, replace the one of that name (in any case), or with None take it out.
+    pub fn set_site(&mut self, name: &str, url: Option<String>) {
+        let low = name.to_lowercase();
+        self.search_sites = std::mem::take(&mut self.search_sites).into_iter().filter(|(n, _)| n.trim().to_lowercase() != low).collect();
+        if let Some(u) = url {
+            self.search_sites.insert(name.to_string(), Value::String(u));
+        }
+    }
+
     pub fn save(&self) {
         let mut val = self.to_value();
         // the widget window writes its layout on its own: keep what is on disk, not the copy read at start

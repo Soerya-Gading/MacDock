@@ -85,6 +85,8 @@ pub enum Change {
     /// a switch (value 0/1), a slider value or a choice; `done` is false while a slider is still being dragged
     Set(Key, f64, bool),
     ResetAnimations,
+    /// a website of Spotlight's (SearchSites): its name, and its address, or None to take it out
+    Site(String, Option<String>),
     /// every setting in this window back to its default (pinned apps, icons and widget layout stay)
     ResetAll,
     Restart,

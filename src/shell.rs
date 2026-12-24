@@ -544,6 +544,32 @@ pub fn restore(h: HWND) {
     }
 }
 
+/// The text on the clipboard, if there is any.
+pub fn paste_text() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        OpenClipboard(HWND::default()).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let all = std::slice::from_raw_parts(p, GlobalSize(g) / 2);
+            // only the start: it goes in a search field
+            let n = all.iter().take(4096).position(|&c| c == 0).unwrap_or(all.len().min(4096));
+            let s = String::from_utf16_lossy(&all[..n]);
+            let _ = GlobalUnlock(g);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 /// Puts text on the clipboard; false when the clipboard is busy.
 pub fn copy_text(s: &str) -> bool {
     use windows::Win32::Foundation::HANDLE;
