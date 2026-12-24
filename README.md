@@ -277,6 +277,8 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `ClickCycles` | `false` | Clicking the icon of the app in front goes to its next window (off = it minimizes them all) |
 | `IconOverrides` | `{}` | Item → image or exe used as its icon (set with right-click → Change Icon…) |
 | `SearchAliases` | `{}` | Search word → app name: that app comes first for the word in Spotlight and the Apps window, for example `{"file manager": "Arke", "task manager": "Argus"}` (edit the file; there is no switch in Settings) |
+| `SearchSites` | `{}` | Website name → address, found by name in Spotlight, for example `{"YouTube": "https://www.youtube.com/"}` (edit the file) |
+| `SitesChromeProfile` | `""` | Chrome profile folder those websites open in, such as `"Default"` or `"Profile 1"` (`chrome://version` shows it as Profile Path); empty = the default browser |
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
 | `ClaudeUsageOAuth` | `false` | Read Claude's real 5-hour / weekly limits from `api.anthropic.com/api/oauth/usage` with the login in `~/.claude/.credentials.json` |
 | `ClaudeLimit5h` | `null` | Tokens per 5-hour Claude block that count as 100% (input + cache writes + output) |

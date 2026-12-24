@@ -15,6 +15,8 @@ Each release on GitHub uses its section from this file as its notes.
 - Hibernate in the logo menu, under Sleep, on PCs where hibernation is turned on.
 - `SearchAliases` in config.json: search words that find an app of your choice first, such as "file manager" for another
   file manager than File Explorer.
+- Websites in Spotlight: list them in config.json (`SearchSites`), and typing "youtube" and Enter opens it, in the Chrome
+  profile of your choice (`SitesChromeProfile`).
 
 ### Changed
 - The auto-hiding dock slides as one finished picture instead of being drawn again, glass and all, for every frame, which

@@ -462,6 +462,26 @@ pub fn friendly_name(exe: Option<&str>, aumid: Option<&str>, fallback: &str) -> 
 
 // ------------------------------------------------------------------ actions
 
+/// Chrome's arguments to open `url` in the profile folder `profile`; None when either could be read as more than that.
+fn chrome_args(url: &str, profile: &str) -> Option<String> {
+    let web = ["https://", "http://"].iter().any(|p| url.get(..p.len()).is_some_and(|s| eq_ic(s, p)));
+    let bad = |c: char| c == '"' || c.is_control();
+    (web && !url.contains(|c: char| bad(c) || c.is_whitespace()) && !profile.is_empty() && !profile.contains(|c: char| bad(c) || c == '\\' || c == '/'))
+        .then(|| format!("--profile-directory=\"{profile}\" \"{url}\""))
+}
+
+/// Open a web address in a Chrome profile, or in the default browser without one (or without Chrome).
+pub fn browse(url: &str, profile: &str) {
+    if let Some(args) = chrome_args(url, profile) {
+        let (open, exe, args) = (wide("open"), wide("chrome.exe"), wide(&args));
+        let r = unsafe { ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) };
+        if r.0 as usize > 32 {
+            return;
+        }
+    }
+    launch(url);
+}
+
 pub fn launch(target: &str) {
     unsafe {
         let open = wide("open");
@@ -787,6 +807,16 @@ pub fn activate(h: HWND) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sites_open_in_the_chosen_chrome_profile() {
+        use super::chrome_args;
+        assert_eq!(chrome_args("https://web.whatsapp.com", "Profile 1").as_deref(), Some(r#"--profile-directory="Profile 1" "https://web.whatsapp.com""#));
+        assert_eq!(chrome_args("https://a.com", ""), None);
+        assert_eq!(chrome_args(r#"https://a.com" --flag "#, "Default"), None);
+        assert_eq!(chrome_args("https://a.com", r#"Default" --flag"#), None);
+        assert_eq!(chrome_args("calc.exe", "Default"), None);
+    }
+
     #[test]
     #[ignore = "requires MyTerm installed"]
     fn myterm_dock_icon() {

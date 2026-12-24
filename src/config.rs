@@ -35,6 +35,10 @@ pub struct Config {
     pub icon_overrides: Map<String, Value>,
     /// search word -> name of the app it finds first
     pub search_aliases: Map<String, Value>,
+    /// Spotlight's websites: name -> address
+    pub search_sites: Map<String, Value>,
+    /// the Chrome profile folder they open in ("Default", "Profile 1"); empty: the default browser
+    pub sites_chrome_profile: String,
     /// Up to 3 apps that ran unpinned and quit, newest first, shown after a divider like macOS
     /// ({Key, Launch, Exe, Aumid, Name}).
     pub recent: Vec<Value>,
@@ -341,6 +345,8 @@ impl Default for Config {
             claude_usage_oauth: false,
             icon_overrides: Map::new(),
             search_aliases: Map::new(),
+            search_sites: Map::new(),
+            sites_chrome_profile: String::new(),
             recent: Vec::new(),
             show_recents: true,
             update_check: true,
@@ -509,6 +515,12 @@ impl Config {
         if let Some(Value::Object(o)) = v.remove("SearchAliases") {
             c.search_aliases = o;
         }
+        if let Some(Value::Object(o)) = v.remove("SearchSites") {
+            c.search_sites = o;
+        }
+        if let Some(Value::String(s)) = v.remove("SitesChromeProfile") {
+            c.sites_chrome_profile = s;
+        }
         if let Some(Value::Array(p)) = v.remove("Pinned") {
             c.pinned = p.iter().filter_map(|s| s.as_str().map(String::from)).collect();
         }
@@ -557,6 +569,8 @@ impl Config {
             "ClaudeUsageOAuth": self.claude_usage_oauth,
             "IconOverrides": self.icon_overrides,
             "SearchAliases": self.search_aliases,
+            "SearchSites": self.search_sites,
+            "SitesChromeProfile": self.sites_chrome_profile,
             "Recent": self.recent,
             "ShowRecents": self.show_recents,
             "UpdateCheck": self.update_check,

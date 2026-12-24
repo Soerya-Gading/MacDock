@@ -649,6 +649,7 @@ impl App {
                     self.close_flyout();
                     match cmd {
                         flyout::Cmd::Launch(t) => shell::launch(&t),
+                        flyout::Cmd::Browse { url, profile } => shell::browse(&url, &profile),
                         flyout::Cmd::Pin(t) => self.dock.pin(&t),
                         flyout::Cmd::Copy(s) => {
                             shell::copy_text(&s);

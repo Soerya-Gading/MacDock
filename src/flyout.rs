@@ -119,6 +119,8 @@ pub enum Cmd {
     Close,
     /// close and open this target (ms-settings: page, app)
     Launch(String),
+    /// close and open this address in this Chrome profile (empty: the default browser)
+    Browse { url: String, profile: String },
     /// Control Center's Wi-Fi row: swap to the Wi-Fi flyout
     OpenWifi,
     /// close and keep this app in the dock

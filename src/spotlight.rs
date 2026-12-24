@@ -1,6 +1,6 @@
 //! Spotlight, as on macOS 26: a Liquid Glass capsule in the upper part of the screen that grows downward
 //! with the results as you type: a sum worked out, apps (the same list the Apps window shows, the ones opened
-//! lately first), Windows settings pages (English and Indonesian words find them), recently opened files and
+//! lately first), websites of your own (SearchSites), Windows settings pages (English and Indonesian words find them), recently opened files and
 //! folders, then a web search. Opens from the menu bar's magnifier or Alt+Space.
 
 use std::collections::HashMap;
@@ -37,6 +37,8 @@ enum Hit {
     /// the query is a sum: its result
     Calc,
     App(usize),
+    /// one of the SearchSites
+    Site(usize),
     Setting(usize),
     File(usize),
     Web,
@@ -310,6 +312,9 @@ pub(crate) fn format_number(v: f64) -> String {
 pub struct Spotlight {
     apps: Vec<App>,
     recent: Vec<Recent>,
+    /// the SearchSites setting: (name, address), and the Chrome profile they open in
+    sites: Vec<(String, String)>,
+    profile: String,
     /// apps opened from here or the Apps window, newest first (their specs)
     used: Vec<String>,
     query: String,
@@ -351,6 +356,9 @@ impl Spotlight {
     pub fn new(motion: bool) -> Spotlight {
         let mut s = Spotlight::empty(Vec::new(), motion);
         s.used = crate::apps::load_recents();
+        let cfg = crate::config::Config::load();
+        s.sites = cfg.search_sites.iter().filter_map(|(n, u)| Some((n.trim().to_string(), u.as_str()?.trim().to_string()))).filter(|(_, u)| u.starts_with("https://") || u.starts_with("http://")).collect();
+        s.profile = cfg.sites_chrome_profile;
         s.pick_up();
         refresh();
         load_recent();
@@ -361,6 +369,8 @@ impl Spotlight {
         Spotlight {
             apps,
             recent: Vec::new(),
+            sites: Vec::new(),
+            profile: String::new(),
             used: Vec::new(),
             query: String::new(),
             hits: Vec::new(),
@@ -406,16 +416,27 @@ impl Spotlight {
             self.recent.iter().enumerate().filter_map(|(i, f)| rank(&f.name, &q).filter(|&r| r <= 3).map(|r| (r, i))).collect();
         files.sort();
 
-        // groups in the order of their best match (apps first on a tie), each sure of a few rows, the rest
+        // from two letters on: one alone is more likely the start of an app
+        let mut sites: Vec<(u8, usize, usize)> = self
+            .sites
+            .iter()
+            .enumerate()
+            .filter(|_| q.chars().count() >= 2)
+            .filter_map(|(i, s)| rank(&s.0, &q).map(|r| (r, s.0.len(), i)))
+            .collect();
+        sites.sort();
+
+        // groups in the order of their best match (your own websites, then apps first on a tie), each sure of a few rows, the rest
         // shared out in that order
         let mut groups: Vec<(u8, usize, Vec<Hit>)> = vec![
+            (sites.first().map_or(u8::MAX, |s| s.0), 2, sites.iter().map(|s| Hit::Site(s.2)).collect()),
             (apps.first().map_or(u8::MAX, |a| a.0), 5, apps.iter().map(|a| Hit::App(a.4)).collect()),
             (pages.first().map_or(u8::MAX, |p| p.0), 2, pages.iter().map(|p| Hit::Setting(p.2)).collect()),
             (files.first().map_or(u8::MAX, |f| f.0), 2, files.iter().map(|f| Hit::File(f.1)).collect()),
         ];
         groups.sort_by_key(|g| g.0);
         let mut left = MAX_ROWS - usize::from(self.sum.is_some());
-        let mut take = [0usize; 3];
+        let mut take = [0usize; 4];
         for (gi, g) in groups.iter().enumerate() {
             take[gi] = g.2.len().min(g.1).min(left);
             left -= take[gi];
@@ -476,6 +497,7 @@ impl Spotlight {
                 crate::apps::remember(&spec);
                 Cmd::Launch(spec)
             }
+            Some(&Hit::Site(si)) => Cmd::Browse { url: self.sites[si].1.clone(), profile: self.profile.clone() },
             Some(&Hit::Setting(pi)) => Cmd::Launch(PAGES[pi].uri.to_string()),
             Some(&Hit::File(fi)) => Cmd::Launch(self.recent[fi].link.clone()),
             Some(Hit::Web) => Cmd::Launch(format!("https://www.google.com/search?q={}", encode(self.query.trim()))),
@@ -518,7 +540,7 @@ impl Spotlight {
         };
         let view = self.h - BAR;
         let (hits, sel, q) = (self.hits.clone(), self.sel, self.query.trim().to_string());
-        let (apps, recent, sum) = (&self.apps, &self.recent, self.sum.as_deref().unwrap_or(""));
+        let (apps, recent, sites, sum) = (&self.apps, &self.recent, &self.sites, self.sum.as_deref().unwrap_or(""));
         ui.layer(-PAD.0, BAR, cw + 2.0 * PAD.0, view, 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], |ui| {
             ui.line(0.0, BAR + 0.5, cw, BAR + 0.5, 1.0, white(0x1F));
             let rise = (1.0 - a) * 6.0;
@@ -551,6 +573,10 @@ impl Spotlight {
                             None => ui.fill(2.0, ty - 12.0, 24.0, 24.0, 6.0, white(0x22)),
                         }
                         (app.display_name().to_owned(), t("Application"))
+                    }
+                    Hit::Site(si) => {
+                        tile(ui, '\u{E774}', (0x0A, 0x84, 0xFF, 0xFF));
+                        (sites[si].0.clone(), t("Website"))
                     }
                     Hit::Setting(pi) => {
                         tile(ui, '\u{E713}', (0x8E, 0x8E, 0x93, 0xFF));
@@ -769,6 +795,23 @@ mod tests {
             typed(&mut s, q);
             assert_eq!(app_names(&s)[0], "Arke Test", "{q}");
         }
+    }
+
+    #[test]
+    fn websites_of_your_own_open_in_their_profile() {
+        let mut s = spot(&["Word", "WhatsNew", "YouTube Music"]);
+        s.sites = vec![("WhatsApp Web".into(), "https://web.whatsapp.com/".into()), ("YouTube".into(), "https://www.youtube.com/".into())];
+        s.profile = "Default".into();
+        for (q, want) in [("whatsapp", "https://web.whatsapp.com/"), ("WhatsApp Web", "https://web.whatsapp.com/"), ("youtube", "https://www.youtube.com/"), ("yt", "https://www.youtube.com/")] {
+            typed(&mut s, q);
+            match s.char('\r') {
+                Cmd::Browse { url, profile } => assert_eq!((url.as_str(), profile.as_str()), (want, "Default"), "{q}"),
+                _ => panic!("{q} should open its website"),
+            }
+        }
+        typed(&mut s, "w");
+        assert_eq!(app_names(&s)[0], "Word");
+        assert!(!s.hits.iter().any(|h| matches!(h, Hit::Site(_))));
     }
 
     #[test]
